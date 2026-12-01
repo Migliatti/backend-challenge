@@ -1,5 +1,24 @@
 # Host ports are configurable so several stacks can run side by side:
 #   APP_PORT=13000 POSTGRES_PORT=15432 LOCALSTACK_PORT=14566 docker compose -p mystack up -d
+#
+# One image, one service per role (ADR 0003). Scale any role with --scale, e.g.:
+#   docker compose up -d --wait --scale consumer=3 --scale outbox=3 --scale pending-worker=3
+# Worker roles publish no host ports (health and metrics stay on the internal OPS_PORT), so replicas never collide.
+x-app-env: &app-env
+  DATABASE_URL: postgres://app:app@postgres:5432/wagering
+  SQS_ENDPOINT: http://localstack:4566
+  AWS_REGION: us-east-1
+  AWS_ACCESS_KEY_ID: test
+  AWS_SECRET_ACCESS_KEY: test
+
+x-app-deps: &app-deps
+  migrate:
+    condition: service_completed_successfully
+  postgres:
+    condition: service_healthy
+  localstack:
+    condition: service_healthy
+
 services:
   postgres:
     image: postgres:16-alpine
@@ -43,21 +62,60 @@ services:
       postgres:
         condition: service_healthy
 
+  # Public HTTP API (ROLE=api): the only role that binds PORT.
   app:
     build: .
     environment:
+      <<: *app-env
+      ROLE: api
       PORT: 3000
-      DATABASE_URL: postgres://app:app@postgres:5432/wagering
-      SQS_ENDPOINT: http://localstack:4566
-      AWS_REGION: us-east-1
-      AWS_ACCESS_KEY_ID: test
-      AWS_SECRET_ACCESS_KEY: test
     ports:
       - "${APP_PORT:-3000}:3000"
     depends_on:
-      migrate:
-        condition: service_completed_successfully
-      postgres:
-        condition: service_healthy
-      localstack:
-        condition: service_healthy
+      <<: *app-deps
+
+  # Worker roles: same image, ROLE selects the module; health and metrics on OPS_PORT.
+  consumer:
+    build: .
+    environment:
+      <<: *app-env
+      ROLE: consumer
+      OPS_PORT: 3001
+    healthcheck:
+      test: ["CMD", "bun", "-e", "fetch('http://127.0.0.1:' + process.env.OPS_PORT + '/health/live').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
+    depends_on:
+      <<: *app-deps
+
+  outbox:
+    build: .
+    environment:
+      <<: *app-env
+      ROLE: outbox
+      OPS_PORT: 3001
+    healthcheck:
+      test: ["CMD", "bun", "-e", "fetch('http://127.0.0.1:' + process.env.OPS_PORT + '/health/live').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
+    depends_on:
+      <<: *app-deps
+
+  pending-worker:
+    build: .
+    environment:
+      <<: *app-env
+      ROLE: pending-worker
+      OPS_PORT: 3001
+    healthcheck:
+      test: ["CMD", "bun", "-e", "fetch('http://127.0.0.1:' + process.env.OPS_PORT + '/health/live').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
+    depends_on:
+      <<: *app-deps

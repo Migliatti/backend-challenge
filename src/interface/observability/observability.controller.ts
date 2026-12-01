@@ -1,10 +1,9 @@
 import { ProviderAuthGuard } from '../auth/provider-auth.guard';
-import { Controller, Get, HttpCode, HttpException, Param, Post, Res, UseGuards } from '@nestjs/common';
-import type { Response } from 'express';
+import { Controller, HttpCode, HttpException, Param, Post, UseGuards } from '@nestjs/common';
 import { MikroORM } from '@mikro-orm/postgresql';
 import { FailureCode, WageringError } from '../../domain/wagering/failure-code';
 import { log } from '../../infrastructure/observability/logger';
-import { metrics, registry } from '../../infrastructure/observability/metrics';
+import { metrics } from '../../infrastructure/observability/metrics';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -14,7 +13,7 @@ const money = (c: bigint, currency: string) => {
   return { amount: `${sign}${a / 100n}.${(a % 100n).toString().padStart(2, '0')}`, currency };
 };
 
-/** `/metrics` is operational (scraped like health) and not behind provider auth; reconciliation is. */
+/** Business-facing reconciliation (behind provider auth). `/metrics` lives in MetricsController. */
 @Controller()
 export class ObservabilityController {
   constructor(private readonly orm: MikroORM) {}
@@ -63,16 +62,4 @@ export class ObservabilityController {
     };
   }
 
-  /** Prometheus exposition of this instance; outbox lag is read from the DB at scrape time. */
-  @Get('metrics')
-  async scrape(@Res({ passthrough: true }) res: Response): Promise<string> {
-    const [r] = await this.orm.em.getConnection().execute(
-      `select coalesce(extract(epoch from (now() - min(occurred_at))) * 1000, 0) as lag, count(*) as pending
-       from outbox_messages where published_at is null`,
-    );
-    metrics.set('outbox_lag_ms', Math.max(0, Math.round(Number(r?.lag ?? 0))));
-    metrics.set('outbox_pending', Number(r?.pending ?? 0));
-    res.setHeader('Content-Type', registry.contentType);
-    return registry.metrics();
-  }
 }

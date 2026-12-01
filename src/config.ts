@@ -4,7 +4,10 @@ export type Role = (typeof ROLES)[number];
 
 export interface AppConfig {
   role: Role;
+  /** Public HTTP port; only the `api` role binds it. */
   port: number;
+  /** Health and metrics port of the worker roles (consumer, outbox, pending-worker). Never the public port. */
+  opsPort: number;
   databaseUrl: string;
   awsRegion: string;
   sqsEndpoint: string;
@@ -87,6 +90,7 @@ export function loadConfig(env: Env = process.env): AppConfig {
   const config: AppConfig = {
     role: (ROLES as readonly string[]).includes(role) ? (role as Role) : 'api',
     port: integer('PORT', 3000, 1, 65535),
+    opsPort: integer('OPS_PORT', 3001, 1, 65535),
     databaseUrl: databaseUrl(),
     awsRegion: text('AWS_REGION', 'us-east-1'),
     sqsEndpoint: httpUrl('SQS_ENDPOINT', `http://localhost:${env.LOCALSTACK_PORT ?? 4566}`),

@@ -2,7 +2,7 @@ import { collectDefaultMetrics, Counter, Gauge, Registry, Summary } from 'prom-c
 
 /**
  * Process-local operational metrics, backed by prom-client. Exposed in Prometheus
- * text format on `GET /metrics` (see ObservabilityController).
+ * text format on `GET /metrics` (see MetricsController).
  * Per-instance by design: an external scraper aggregates across instances.
  * Never used for correctness — only diagnostics.
  */

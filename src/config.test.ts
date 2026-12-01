@@ -27,6 +27,18 @@ describe('loadConfig validation', () => {
     expect(() => loadConfig({ ROLE: 'worker' })).toThrow(/ROLE/);
   });
 
+  test('worker roles listen on OPS_PORT (default 3001), separate from the public PORT', () => {
+    const config = loadConfig({});
+    expect(config.opsPort).toBe(3001);
+    expect(loadConfig({ OPS_PORT: '9100', PORT: '8080' })).toMatchObject({ opsPort: 9100, port: 8080 });
+  });
+
+  test('rejects an OPS_PORT that is not an integer in 1..65535', () => {
+    for (const OPS_PORT of ['abc', '0', '70000']) {
+      expect(() => loadConfig({ OPS_PORT })).toThrow(/OPS_PORT/);
+    }
+  });
+
   test('rejects a database URL that is not PostgreSQL', () => {
     expect(() => loadConfig({ DATABASE_URL: 'mysql://app:app@localhost/wagering' })).toThrow(/DATABASE_URL/);
     expect(() => loadConfig({ DATABASE_URL: 'not a url' })).toThrow(/DATABASE_URL/);

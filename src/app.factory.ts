@@ -1,10 +1,12 @@
 import 'reflect-metadata';
-import { Module, type DynamicModule, type INestApplication, type LoggerService, type LogLevel } from '@nestjs/common';
+import {
+  Module, type DynamicModule, type INestApplication, type LoggerService, type LogLevel, type Provider, type Type,
+} from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { MikroOrmModule } from '@mikro-orm/nestjs';
 import { SQSClient } from '@aws-sdk/client-sqs';
 import type { NextFunction, Request, Response } from 'express';
-import type { AppConfig } from './config';
+import type { AppConfig, Role } from './config';
 import { correlationIdFrom, runWithCorrelationId } from './infrastructure/observability/correlation';
 import { createJsonLogger, PinoLoggerService } from './infrastructure/observability/nest-logger';
 import { ormConfig } from './infrastructure/database/mikro-orm.config';
@@ -19,26 +21,42 @@ import { PendingReferenceWorker } from './interface/wagering/pending-reference.w
 import { QueriesController } from './interface/queries/queries.controller';
 import { QueriesRepository } from './infrastructure/queries/queries.repository';
 import { ObservabilityController } from './interface/observability/observability.controller';
+import { MetricsController } from './interface/observability/metrics.controller';
 import { APP_CONFIG } from './tokens';
 import { AllowAllProviderIdentity, PROVIDER_IDENTITY, ProviderAuthGuard } from './interface/auth/provider-auth.guard';
+
+interface RoleModule {
+  controllers: Type<unknown>[];
+  providers: Provider[];
+}
+
+/**
+ * The module each role mounts (ADR 0003). Every role gets health and metrics; only
+ * `api` serves business routes, and each worker role mounts exactly one worker.
+ */
+const ROLE_MODULES: Record<Role, RoleModule> = {
+  api: {
+    controllers: [WalletsController, WageringController, QueriesController, ObservabilityController],
+    providers: [WalletRepository, WageringRepository, QueriesRepository],
+  },
+  consumer: { controllers: [], providers: [WageringRepository, WagerConsumerWorker] },
+  outbox: { controllers: [], providers: [OutboxWorker] },
+  'pending-worker': { controllers: [], providers: [PendingReferenceWorker] },
+};
 
 @Module({})
 class AppModule {
   static forConfig(config: AppConfig): DynamicModule {
+    const role = ROLE_MODULES[config.role];
     return {
       module: AppModule,
       imports: [MikroOrmModule.forRoot(ormConfig(config.databaseUrl))],
-      controllers: [HealthController, WalletsController, WageringController, QueriesController, ObservabilityController],
+      controllers: [HealthController, MetricsController, ...role.controllers],
       providers: [
         { provide: APP_CONFIG, useValue: config },
         { provide: PROVIDER_IDENTITY, useClass: AllowAllProviderIdentity },
         ProviderAuthGuard,
-        WalletRepository,
-        WageringRepository,
-        OutboxWorker,
-        WagerConsumerWorker,
-        PendingReferenceWorker,
-        QueriesRepository,
+        ...role.providers,
         {
           provide: SQSClient,
           useFactory: () =>

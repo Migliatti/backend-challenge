@@ -30,18 +30,22 @@ const freePort = () =>
     });
   });
 
+/** Boots a real process of `env.ROLE` (default api). Worker roles serve their health on OPS_PORT. */
 async function spawnApp(env: Record<string, string> = {}) {
   const port = await freePort();
+  const opsPort = await freePort();
+  const servingPort = (env.ROLE ?? 'api') === 'api' ? port : opsPort;
   const proc = Bun.spawn(['bun', 'run', 'src/main.ts'], {
     env: {
-      ...process.env, PORT: String(port), DATABASE_URL: cfg.databaseUrl, SQS_ENDPOINT: cfg.sqsEndpoint,
-      SQS_QUEUE_NAME: cfg.sqsQueueName, SQS_DLQ_NAME: cfg.sqsDlqName, SQS_CONSUMER_ENABLED: 'false', ...env,
+      ...process.env, PORT: String(port), OPS_PORT: String(opsPort), DATABASE_URL: cfg.databaseUrl,
+      SQS_ENDPOINT: cfg.sqsEndpoint, SQS_QUEUE_NAME: cfg.sqsQueueName, SQS_DLQ_NAME: cfg.sqsDlqName,
+      SQS_CONSUMER_ENABLED: 'false', ...env,
     },
     stdout: 'ignore',
     stderr: 'ignore',
   });
   procs.add(proc);
-  const url = `http://127.0.0.1:${port}`;
+  const url = `http://127.0.0.1:${servingPort}`;
   for (let i = 0; i < 150; i++) {
     try {
       if ((await fetch(`${url}/health/live`)).ok) return { url, proc };
@@ -144,8 +148,8 @@ describe('recovery', () => {
     expect(crashedAtAck).toBe(true);
     expect(await walletState(w.walletId)).toEqual({ balance: '9000', debits: 1 });
 
-    // A restarted instance with the real consumer picks up the redelivery.
-    await spawnApp({ SQS_CONSUMER_ENABLED: 'true' });
+    // A restarted consumer role picks up the redelivery.
+    await spawnApp({ ROLE: 'consumer', SQS_CONSUMER_ENABLED: 'true' });
     // Prove the redelivery was actually consumed (acked → gone from our own queue), not just never seen.
     await waitFor(async () => {
       const a = (await sqs.send(new GetQueueAttributesCommand({
@@ -195,7 +199,8 @@ describe('recovery', () => {
     const wallet = await (await fetch(`${second.url}/wallets/${w.walletId}`)).json();
     expect(wallet).toMatchObject({ balance: { amount: '1.00' }, version: 1 + processed });
 
-    // Outbox rows written before the crash are published by the restarted instance.
+    // Outbox rows written before the crash are published by the restarted outbox role.
+    await spawnApp({ ROLE: 'outbox' });
     await waitFor(async () => {
       const [r] = await sql(
         `select count(*)::int as n from outbox_messages where aggregate_id = ? and published_at is null`, [w.walletId],
