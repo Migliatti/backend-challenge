@@ -2,8 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import { MikroORM } from '@mikro-orm/postgresql';
 import { ormConfig } from '../../src/infrastructure/database/mikro-orm.config';
-import { PendingReferenceReprocessor } from '../../src/application/wagering/pending-reference.reprocessor';
-import { PendingReferenceRepository } from '../../src/infrastructure/wagering/pending-reference.repository';
+import { createPendingReferenceReprocessor } from '../../src/app.factory';
 import { spawnRole, stopAll, type RoleProcess } from '../processes';
 import { assertLedgerInvariant, createTestWallet, startApp, testConfig, type RunningApp, type TestWallet } from '../harness';
 import { eventually } from '../infra';
@@ -82,7 +81,8 @@ describe('PENDING_REFERENCE retry limits from the environment', () => {
 
     const final = await resolved(refund);
     expect(final).toMatchObject({ status: 422, json: { status: 'REJECTED', failureCode: 'REFERENCE_NOT_FOUND' } });
-    expect(await attempts(pending.json.transactionId)).toBe(3);
+    // three lookups ran; the third one expired the reversal and is not stored, so two failed lookups were rescheduled
+    expect(await attempts(pending.json.transactionId)).toBe(2);
     expect(await balance(w.walletId)).toBe('100.00');
     expect(await events(pending.json.transactionId)).toEqual(['WagerTransactionPendingReference', 'WagerTransactionRejected']);
   }, 30_000);
@@ -98,7 +98,6 @@ describe('PENDING_REFERENCE retry limits from the environment', () => {
       PENDING_REFERENCE_BACKOFF_CAP_MS: '100',
     };
     const ttlConfig = testConfig(ttl);
-    const policy = ttlConfig.pendingReferencePolicy;
     const ttlApp = await startApp({ ...ttlConfig, pendingReferencePollMs: 0 });
     try {
       const w = await createTestWallet(ttlApp, { amount: '100.00' });
@@ -106,14 +105,15 @@ describe('PENDING_REFERENCE retry limits from the environment', () => {
       const pending = await post(ttlApp.url, refund);
       expect(pending).toMatchObject({ status: 202 });
 
-      const reprocessor = new PendingReferenceReprocessor(new PendingReferenceRepository(orm, policy), policy);
+      const reprocessor = createPendingReferenceReprocessor(orm, ttlConfig);
       await reprocessor.runOnce(new Date(Date.now() + 150));
       expect(await attempts(pending.json.transactionId)).toBe(1);
       const [row]: any[] = await sql('select status from wager_transactions where id = ?', [pending.json.transactionId]);
       expect(row.status).toBe('PENDING_REFERENCE');
 
+      // the TTL has passed: this lookup expires the reversal and stores no attempt
       await reprocessor.runOnce(new Date(Date.now() + 800));
-      expect(await attempts(pending.json.transactionId)).toBe(2);
+      expect(await attempts(pending.json.transactionId)).toBe(1);
       const replay = await post(ttlApp.url, refund);
       expect(replay).toMatchObject({ status: 422, json: { status: 'REJECTED', failureCode: 'REFERENCE_NOT_FOUND' } });
     } finally {

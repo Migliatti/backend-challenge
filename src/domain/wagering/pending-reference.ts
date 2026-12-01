@@ -42,9 +42,10 @@ export function nextPendingReferenceAttempt(p: {
   return { retryAt: new Date(p.now.getTime() + delay) };
 }
 
-/** When a transaction that just became PENDING_REFERENCE is first retried: the delay for zero attempts. */
-export function firstRetryAt(now: Date, policy: PendingReferencePolicy = DEFAULT_PENDING_REFERENCE_POLICY): Date {
-  const decision = nextPendingReferenceAttempt({ attempts: 0, pendingSince: now, now }, policy);
-  if (!('retryAt' in decision)) throw new Error('a transaction that just became pending always has a first retry');
-  return decision.retryAt;
+/**
+ * When a transaction that just became PENDING_REFERENCE is first retried: the delay for zero failed lookups,
+ * `min(baseDelayMs, maxDelayMs)`. Equal to nextPendingReferenceAttempt with `attempts: 0`, which never gives up.
+ */
+export function firstRetryAt(now: Date, policy: PendingReferencePolicy): Date {
+  return new Date(now.getTime() + Math.min(policy.baseDelayMs, policy.maxDelayMs));
 }

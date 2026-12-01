@@ -2,8 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import { MikroORM } from '@mikro-orm/postgresql';
 import { ormConfig } from '../../src/infrastructure/database/mikro-orm.config';
-import { PendingReferenceReprocessor } from '../../src/application/wagering/pending-reference.reprocessor';
-import { PendingReferenceRepository } from '../../src/infrastructure/wagering/pending-reference.repository';
+import { createPendingReferenceReprocessor } from '../../src/app.factory';
 import { createTestWallet, startApp, testConfig, type RunningApp, type TestWallet, assertLedgerInvariant } from '../harness';
 
 /**
@@ -45,8 +44,7 @@ const get = async (path: string) => {
 };
 const balance = async (w: TestWallet) => (await get(`/wallets/${w.walletId}`)).json.balance.amount;
 const later = (ms: number) => new Date(Date.now() + ms);
-const policy = testConfig().pendingReferencePolicy;
-const reprocessor = () => new PendingReferenceReprocessor(new PendingReferenceRepository(orm, policy), policy);
+const reprocessor = () => createPendingReferenceReprocessor(orm, testConfig());
 
 /** wallet.balance must equal the balance rebuilt from its ledger entries (ticket 13 invariant, per test). */
 async function expectBalanceMatchesLedger(w: TestWallet): Promise<void> {

@@ -63,6 +63,22 @@ describe('loadConfig PENDING_REFERENCE batch size', () => {
   });
 });
 
+describe('loadConfig PENDING_REFERENCE lease', () => {
+  test('defaults to 30 seconds', () => {
+    expect(loadConfig({}).pendingReferenceLeaseMs).toBe(30_000);
+  });
+
+  test('reads PENDING_REFERENCE_LEASE_MS', () => {
+    expect(loadConfig({ PENDING_REFERENCE_LEASE_MS: '2500' }).pendingReferenceLeaseMs).toBe(2500);
+  });
+
+  test('rejects a lease that is not a positive integer, and names the variable', () => {
+    for (const raw of ['0', 'abc', '1.5', '-3']) {
+      expect(() => loadConfig({ PENDING_REFERENCE_LEASE_MS: raw })).toThrow('PENDING_REFERENCE_LEASE_MS');
+    }
+  });
+});
+
 describe('loadConfig validation', () => {
   test('accepts each of the four roles', () => {
     expect([...ROLES]).toEqual(['api', 'consumer', 'outbox', 'pending-worker']);

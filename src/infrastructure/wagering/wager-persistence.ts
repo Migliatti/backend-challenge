@@ -5,7 +5,6 @@ import {
 } from '../../domain/wallet/wager-transaction';
 import type { WalletLedgerEntry } from '../../domain/wallet/wallet-ledger-entry';
 import { FailureCode, WageringError, discloseBalanceFor } from '../../domain/wagering/failure-code';
-import { firstRetryAt, type PendingReferencePolicy } from '../../domain/wagering/pending-reference';
 import { fromCents, toCents } from '../database/money-mapper';
 
 /**
@@ -117,13 +116,12 @@ export async function loadReference(
 /**
  * Writes the outcome of applying `tx` to `wallet` (already mutated in memory):
  * transaction status/result, the ledger entry if any, and the wallet with optimistic
- * version check on top of the row lock. A transaction left PENDING_REFERENCE gets its
- * first retry schedule in this same statement (the row CHECK requires it); any other
- * outcome clears the next attempt and keeps pending_reference_since as history.
+ * version check on top of the row lock. `retryAt` is the first retry instant of a transaction
+ * left PENDING_REFERENCE; the row CHECK requires it in that state and forbids it otherwise.
  */
 export async function persistOutcome(
   run: Run, tx: WagerTransaction, wallet: Wallet | undefined, entry: WalletLedgerEntry | undefined, now: Date,
-  policy: PendingReferencePolicy,
+  retryAt: Date | undefined,
 ) {
   const balance = wallet && discloseBalanceFor(tx.failureCode) ? toCents(wallet.balance) : null;
   const pending = tx.status === WagerTransactionStatus.PendingReference;
@@ -132,7 +130,7 @@ export async function persistOutcome(
        reference_transaction_id = ?, next_reference_attempt_at = ?,
        pending_reference_since = coalesce(?, pending_reference_since) where id = ?`,
     [tx.status, tx.failureCode ?? null, tx.processedAt ?? null, balance,
-      tx.referenceTransactionId ?? null, pending ? firstRetryAt(now, policy) : null, pending ? now : null, tx.id],
+      tx.referenceTransactionId ?? null, retryAt ?? null, pending ? now : null, tx.id],
   );
   if (!wallet || !entry) return;
   await run(

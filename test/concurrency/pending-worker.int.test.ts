@@ -14,8 +14,21 @@ import { eventually } from '../infra';
 let app: RunningApp;
 let orm: MikroORM;
 const sql = (q: string, params: unknown[] = []) => orm.em.getConnection().execute(q, params);
-const config = testConfig();
-const WORKER_ENV = { PENDING_REFERENCE_POLL_MS: '50', PENDING_REFERENCE_BATCH_SIZE: '5' };
+/**
+ * Reduced retry limits for the API and every worker. Arrival of a BET does not wake its REFUNDs, so a
+ * REFUND that missed its lookup waits the backoff: at the default 1 s doubling to 60 s that is far longer
+ * than the test allows. The cap stays small, and the attempt limit is high so no REFUND expires while its
+ * BET is still on its way.
+ */
+const BACKOFF = {
+  PENDING_REFERENCE_BACKOFF_BASE_MS: '50',
+  PENDING_REFERENCE_BACKOFF_CAP_MS: '500',
+  PENDING_REFERENCE_MAX_ATTEMPTS: '1000',
+};
+const config = testConfig(BACKOFF);
+const WORKER_ENV = { PENDING_REFERENCE_POLL_MS: '50', PENDING_REFERENCE_BATCH_SIZE: '5', ...BACKOFF };
+/** A short lease so a killed worker's rows are due again within seconds (default is 30 s). */
+const KILL_ENV = { ...WORKER_ENV, PENDING_REFERENCE_LEASE_MS: '2000' };
 
 beforeAll(async () => {
   orm = await MikroORM.init({ ...ormConfig(config.databaseUrl), connect: true });
@@ -122,15 +135,15 @@ describe('three pending-worker instances', () => {
     let victim: RoleProcess | undefined;
     try {
       // Long lock wait: the rows of `held` block in the victim and stay leased when it dies.
-      victim = await spawnRole('pending-worker', config, { ...WORKER_ENV, PENDING_REFERENCE_BATCH_SIZE: '10', WAGER_LOCK_TIMEOUT_MS: '60000' });
+      victim = await spawnRole('pending-worker', config, { ...KILL_ENV, PENDING_REFERENCE_BATCH_SIZE: '10', WAGER_LOCK_TIMEOUT_MS: '60000' });
       await Bun.sleep(1000);
       expect((await victim.stop('SIGKILL')).signalCode).toBe('SIGKILL');
     } finally {
       await holder.commit();
     }
 
-    // The victim's leases run out after 30 s; the replacements then take over whatever is still pending.
-    const survivors = await spawnRoles('pending-worker', 2, config, WORKER_ENV);
+    // The victim's leases run out after KILL_ENV's 2 s lease; the replacements then take over whatever is still pending.
+    const survivors = await spawnRoles('pending-worker', 2, config, KILL_ENV);
     try {
       await eventually(async () => ((await stillPending(refunds)) === 0 ? true : undefined), 90_000);
     } finally {

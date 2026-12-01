@@ -26,12 +26,11 @@ export interface AppConfig {
   pendingReferencePolicy: PendingReferencePolicy;
   /** Rows the pending-worker leases and processes per sweep (PENDING_REFERENCE_BATCH_SIZE). */
   pendingReferenceBatchSize: number;
-  /** Max wait, in ms, for the wallet row lock before the request fails as a transient 503. Default 5000 lives in loadConfig only. */
+  /** How long a sweep's claim keeps its rows away from other instances (PENDING_REFERENCE_LEASE_MS). */
+  pendingReferenceLeaseMs: number;
+  /** Max wait, in ms, for the wallet row lock before the request fails as a transient 503. */
   wagerLockTimeoutMs: number;
 }
-
-/** Default wait, in ms, for a wallet row lock (WAGER_LOCK_TIMEOUT_MS). */
-export const DEFAULT_WAGER_LOCK_TIMEOUT_MS = 5000;
 
 /** Thrown at boot when the environment does not describe a usable process. Lists every problem. */
 export class ConfigError extends Error {
@@ -52,6 +51,8 @@ const MAX_RETRY_TIME_MS = 7 * 24 * 60 * 60 * 1000;
 const MAX_RETRY_ATTEMPTS = 1000;
 const MAX_BACKOFF_FACTOR = 10;
 const MAX_BATCH_SIZE = 1000;
+/** Default wait, in ms, for a wallet row lock (WAGER_LOCK_TIMEOUT_MS). */
+const DEFAULT_WAGER_LOCK_TIMEOUT_MS = 5000;
 
 const isRole = (value: string): value is Role => (ROLES as readonly string[]).includes(value);
 
@@ -122,6 +123,7 @@ export function loadConfig(env: Env = process.env): AppConfig {
       ttlMs: integer('PENDING_REFERENCE_TTL_MS', DEFAULT_PENDING_REFERENCE_POLICY.ttlMs, 1, MAX_RETRY_TIME_MS),
     },
     pendingReferenceBatchSize: integer('PENDING_REFERENCE_BATCH_SIZE', 50, 1, MAX_BATCH_SIZE),
+    pendingReferenceLeaseMs: integer('PENDING_REFERENCE_LEASE_MS', 30_000, 1, MAX_RETRY_TIME_MS),
     wagerLockTimeoutMs: integer('WAGER_LOCK_TIMEOUT_MS', DEFAULT_WAGER_LOCK_TIMEOUT_MS, 1),
   };
 

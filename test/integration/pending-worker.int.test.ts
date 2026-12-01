@@ -84,6 +84,30 @@ describe('pending-worker process', () => {
     expect(await directions(replay.json.transactionId)).toEqual(['CREDIT']);
   }, 30_000);
 
+  test('two REFUNDs of the same BET sent before it: the worker applies one and rejects the other as REFERENCE_ALREADY_REVERSED', async () => {
+    const w = await createTestWallet(app, { amount: '100.00' });
+    const bet = body(w, 'BET', '40.00');
+    const first = body(w, 'REFUND', '40.00', { referenceExternalTransactionId: bet.externalTransactionId });
+    const second = body(w, 'REFUND', '40.00', { referenceExternalTransactionId: bet.externalTransactionId });
+    expect(await submit(first)).toMatchObject({ status: 202, json: { status: 'PENDING_REFERENCE' } });
+    expect(await submit(second)).toMatchObject({ status: 202, json: { status: 'PENDING_REFERENCE' } });
+
+    expect((await submit(bet)).json).toMatchObject({ status: 'PROCESSED', balance: { amount: '60.00' } });
+
+    // Both reversals are due together: whichever the worker reaches first wins, the other sees the reversal.
+    const [a, b] = await Promise.all([resolved(first), resolved(second)]);
+    const applied = [a, b].filter((r) => r.status === 200);
+    const rejected = [a, b].filter((r) => r.status === 422);
+    expect(applied).toHaveLength(1);
+    expect(rejected).toHaveLength(1);
+    const won = applied[0]!;
+    const lost = rejected[0]!;
+    expect(lost.json).toMatchObject({ status: 'REJECTED', failureCode: 'REFERENCE_ALREADY_REVERSED' });
+    expect(await balance(w.walletId)).toBe('100.00');
+    expect(await directions(won.json.transactionId)).toEqual(['CREDIT']);
+    expect(await directions(lost.json.transactionId)).toEqual([]);
+  }, 30_000);
+
   test('a WIN with a reference sent before its BET is applied by the worker once the BET is processed', async () => {
     const w = await createTestWallet(app, { amount: '100.00' });
     const bet = body(w, 'BET', '40.00');

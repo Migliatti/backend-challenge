@@ -52,10 +52,14 @@ describe('nextPendingReferenceAttempt', () => {
 
 describe('firstRetryAt', () => {
   test('a transaction that just became PENDING_REFERENCE is first retried one base delay later', () => {
-    expect(firstRetryAt(t0)).toEqual(plus(1000));
+    expect(firstRetryAt(t0, D)).toEqual(plus(1000));
   });
 
   test('the first retry follows the configured base delay', () => {
     expect(firstRetryAt(t0, { ...D, baseDelayMs: 250 })).toEqual(plus(250));
+  });
+
+  test('the first retry never waits longer than the backoff cap', () => {
+    expect(firstRetryAt(t0, { ...D, baseDelayMs: 5000, maxDelayMs: 2000 })).toEqual(plus(2000));
   });
 });

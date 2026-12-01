@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import { MikroORM } from '@mikro-orm/postgresql';
 import { ormConfig } from '../../src/infrastructure/database/mikro-orm.config';
-import { PendingReferenceReprocessor } from '../../src/application/wagering/pending-reference.reprocessor';
+import { createPendingReferenceReprocessor } from '../../src/app.factory';
 import { PendingReferenceRepository } from '../../src/infrastructure/wagering/pending-reference.repository';
 import { createTestWallet, startApp, testConfig, type RunningApp, type TestWallet, assertLedgerInvariant } from '../harness';
 
@@ -40,11 +40,10 @@ const events = async (txId: string) =>
 const directions = async (txId: string) =>
   (await sql('select direction from wallet_ledger_entries where transaction_id = ?', [txId])).map((r: any) => r.direction);
 const later = (ms: number) => new Date(Date.now() + ms);
-const policy = testConfig().pendingReferencePolicy;
-const reprocessor = () => new PendingReferenceReprocessor(new PendingReferenceRepository(orm, policy), policy);
+const reprocessor = () => createPendingReferenceReprocessor(orm, testConfig());
 
 describe('PENDING_REFERENCE reprocessing', () => {
-  test('a reference that arrives rejected ends the pending reversal at once, without waiting for its backoff', async () => {
+  test('a reference that arrives rejected ends the pending reversal on the first due sweep, after its backoff', async () => {
     const w = await createTestWallet(app, { amount: '100.00' });
     const bet = body(w, 'BET', '500.00');
     const refund = body(w, 'REFUND', '500.00', { referenceExternalTransactionId: bet.externalTransactionId });
@@ -52,8 +51,12 @@ describe('PENDING_REFERENCE reprocessing', () => {
     expect(await submit(refund)).toMatchObject({ status: 202, json: { status: 'PENDING_REFERENCE' } });
     expect((await submit(bet)).json).toMatchObject({ status: 'REJECTED', failureCode: 'INSUFFICIENT_FUNDS' });
 
-    // the first backoff slot is one second away; the reference is final now, so the reversal is due now
+    // Arrival of the reference does not wake the reversal: a sweep before its first backoff slot leaves it pending
     await reprocessor().runOnce(new Date());
+    expect(await submit(refund)).toMatchObject({ status: 202, json: { status: 'PENDING_REFERENCE' } });
+
+    // the first backoff slot (1s) has passed: the due sweep resolves it against the final reference
+    await reprocessor().runOnce(later(2000));
 
     const replay = await submit(refund);
     expect(replay).toMatchObject({ status: 422, json: { status: 'REJECTED', failureCode: 'REFERENCE_KIND_INVALID' } });
@@ -189,7 +192,7 @@ describe('PENDING_REFERENCE reprocessing', () => {
   test('a claimed row is leased: another claim does not return it until the lease runs out', async () => {
     const w = await createTestWallet(app, { amount: '100.00' });
     const { json } = await submit(body(w, 'REFUND', '10.00', { referenceExternalTransactionId: randomUUID() }));
-    const repo = new PendingReferenceRepository(orm, policy);
+    const repo = new PendingReferenceRepository(orm, testConfig().wagerLockTimeoutMs);
     const t = Date.now();
     const at = (ms: number) => new Date(t + ms);
     const ours = (rows: { id: string }[]) => rows.some((r) => r.id === json.transactionId);
