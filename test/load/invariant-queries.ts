@@ -40,9 +40,33 @@ async function countOf(sql: SqlRows, query: string, params: unknown[] = []): Pro
   return Number(row?.n ?? 0);
 }
 
-/** Outbox rows created since `since` that no publisher has marked as published yet. */
-export function unpublishedOutbox(sql: SqlRows, since: Date): Promise<number> {
-  return countOf(sql, 'select count(*)::int as n from outbox_messages where published_at is null and occurred_at >= ?', [since]);
+/**
+ * This run's outbox rows: events whose aggregate is one of its transactions (aggregate = transaction id)
+ * or one of its wallets (WalletBalanceChanged), created since `since`. Scoped to the run so rows left
+ * by other tests sharing the database never count against it.
+ */
+const RUN_OUTBOX = `from outbox_messages o
+  where o.published_at is null and o.occurred_at >= ?
+    and (o.aggregate_id = any(?::text[])
+      or o.aggregate_id in (select t.id::text from wager_transactions t where t.wallet_id = any(?::uuid[])))`;
+
+function runOutboxParams(scope: RunScope): unknown[] {
+  const wallets = pgUuidArray(scope.walletIds);
+  return [scope.since, wallets, wallets];
+}
+
+/** This run's outbox rows that no publisher has marked as published yet. */
+export function unpublishedOutbox(sql: SqlRows, scope: RunScope): Promise<number> {
+  return countOf(sql, `select count(*)::int as n ${RUN_OUTBOX}`, runOutboxParams(scope));
+}
+
+/** Up to `limit` of this run's unpublished outbox rows, to explain a failed drain. */
+export function stuckOutbox(sql: SqlRows, scope: RunScope, limit = 10): Promise<Array<Record<string, unknown>>> {
+  return sql(
+    `select o.event_type, o.aggregate_id, o.attempts, o.occurred_at, o.next_attempt_at, now() as checked_at
+     ${RUN_OUTBOX} order by o.occurred_at limit ?`,
+    [...runOutboxParams(scope), limit],
+  );
 }
 
 /** Transactions of this run that are still PENDING or PENDING_REFERENCE. */
@@ -125,7 +149,7 @@ export async function databaseFacts(sql: SqlRows, scope: RunScope): Promise<Data
     ledgerDriftWallets,
     duplicateLedgerEntries,
     negativeBalanceWallets,
-    unpublishedOutboxMessages: await unpublishedOutbox(sql, scope.since),
+    unpublishedOutboxMessages: await unpublishedOutbox(sql, scope),
     terminalWithoutOutboxEvent,
     processedWithoutBalanceEvent,
     openTransactions: await openTransactions(sql, scope),

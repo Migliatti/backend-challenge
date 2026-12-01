@@ -18,7 +18,7 @@ import {
   type OperationSource, type SqsOperation,
 } from './scenarios';
 import { evaluateInvariants, failingChecks, type Check, type InvariantFacts } from './invariants';
-import { databaseFacts, openTransactions, postgresActivity, unpublishedOutbox, type RunScope, type SqlRows } from './invariant-queries';
+import { databaseFacts, openTransactions, postgresActivity, stuckOutbox, unpublishedOutbox, type RunScope, type SqlRows } from './invariant-queries';
 import { renderReport, type EnvironmentInfo, type RunReport, type ScenarioReport, type SqsReport } from './report';
 import { rngFrom, shuffle } from './random';
 import { summarize, type Summary } from './stats';
@@ -272,11 +272,12 @@ class LoadRun {
       }
       const before = await beforeSnapshot;
       const after = await afterSnapshot;
+      const scenarioScope: RunScope = { walletIds: this.scope.walletIds, since: scenarioStart };
       const drainMs = await this.waitUntil(
-        async () => (await unpublishedOutbox(this.sql, scenarioStart)) === 0 && (!queued || this.pending.size === 0),
+        async () => (await unpublishedOutbox(this.sql, scenarioScope)) === 0 && (!queued || this.pending.size === 0),
         drainTimeoutMs,
       );
-      const endPending = await unpublishedOutbox(this.sql, scenarioStart);
+      const endPending = await unpublishedOutbox(this.sql, scenarioScope);
       return await this.buildScenarioReport({ name, rate, queued, before, after, sampler, drainMs, endPending });
     } finally {
       await stopTracker?.();
@@ -525,6 +526,9 @@ class LoadRun {
   private async collectFacts(reconciliation: { checked: number; divergent: number; failed: number }): Promise<InvariantFacts> {
     await this.waitUntil(async () => (await openTransactions(this.sql, this.scope)) === 0, this.options.drainTimeoutMs);
     const database = await databaseFacts(this.sql, this.scope);
+    if (database.unpublishedOutboxMessages > 0) {
+      console.error('outbox messages still unpublished:', JSON.stringify(await stuckOutbox(this.sql, this.scope)));
+    }
     const all = [...this.samples.values()].flat();
     return {
       completedOperations: all.filter((s) => s.outcome !== 'network').length,
