@@ -4,7 +4,7 @@
 
 **Blocked by:** 12
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Health continua aberto; identidade do provider da mensagem segue validada no domínio
-- [ ] ARCHITECTURE.md cobre ORM e mapeamento do Money, estratégia transacional e de lock, transições de estado, failureCodes, mapa HTTP, hash de idempotência, TTL de pendentes e auth
+- [x] Health continua aberto; identidade do provider da mensagem segue validada no domínio
+- [x] ARCHITECTURE.md cobre ORM e mapeamento do Money, estratégia transacional e de lock, transições de estado, failureCodes, mapa HTTP, hash de idempotência, TTL de pendentes e auth

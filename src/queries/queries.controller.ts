@@ -1,3 +1,5 @@
+import { UseGuards } from '@nestjs/common';
+import { ProviderAuthGuard } from '../auth/provider-auth.guard';
 import { Controller, Get, HttpException, Param, Query } from '@nestjs/common';
 import { FailureCode, WageringError } from '../domain/wagering/failure-code';
 import { QueriesRepository } from './queries.repository';
@@ -68,6 +70,7 @@ async function guard<T>(fn: () => Promise<T>): Promise<T> {
   }
 }
 
+@UseGuards(ProviderAuthGuard)
 @Controller()
 export class QueriesController {
   constructor(private readonly repo: QueriesRepository) {}

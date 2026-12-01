@@ -1,3 +1,5 @@
+import { UseGuards } from '@nestjs/common';
+import { ProviderAuthGuard } from '../auth/provider-auth.guard';
 import { Controller, Get, HttpCode, HttpException, Param, Post } from '@nestjs/common';
 import { MikroORM } from '@mikro-orm/postgresql';
 import { FailureCode, WageringError } from '../domain/wagering/failure-code';
@@ -12,6 +14,7 @@ const money = (c: bigint, currency: string) => {
   return { amount: `${sign}${a / 100n}.${(a % 100n).toString().padStart(2, '0')}`, currency };
 };
 
+@UseGuards(ProviderAuthGuard)
 @Controller()
 export class ObservabilityController {
   constructor(private readonly orm: MikroORM) {}

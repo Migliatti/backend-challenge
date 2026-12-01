@@ -17,6 +17,7 @@ import { QueriesController } from './queries/queries.controller';
 import { QueriesRepository } from './queries/queries.repository';
 import { ObservabilityController } from './observability/observability.controller';
 import { APP_CONFIG } from './tokens';
+import { AllowAllProviderIdentity, PROVIDER_IDENTITY, ProviderAuthGuard } from './auth/provider-auth.guard';
 
 @Module({})
 class AppModule {
@@ -27,6 +28,8 @@ class AppModule {
       controllers: [HealthController, WalletsController, WageringController, QueriesController, ObservabilityController],
       providers: [
         { provide: APP_CONFIG, useValue: config },
+        { provide: PROVIDER_IDENTITY, useClass: AllowAllProviderIdentity },
+        ProviderAuthGuard,
         WalletRepository,
         WageringRepository,
         OutboxWorker,

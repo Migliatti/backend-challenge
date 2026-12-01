@@ -1,3 +1,5 @@
+import { UseGuards } from '@nestjs/common';
+import { ProviderAuthGuard } from '../auth/provider-auth.guard';
 import { Body, Controller, Headers, HttpException, Post, Res } from '@nestjs/common';
 import type { Response } from 'express';
 import { randomUUID } from 'node:crypto';
@@ -27,6 +29,7 @@ export const HTTP_STATUS_BY_TX_STATUS: Readonly<Record<WagerTransactionStatus, n
   [WagerTransactionStatus.Failed]: HTTP_STATUS_BY_OUTCOME[OutcomeClass.PermanentFailure],
 });
 
+@UseGuards(ProviderAuthGuard)
 @Controller('wagering/transactions')
 export class WageringController {
   constructor(private readonly repo: WageringRepository) {}

@@ -1,3 +1,5 @@
+import { UseGuards } from '@nestjs/common';
+import { ProviderAuthGuard } from '../auth/provider-auth.guard';
 import {
   BadRequestException, Body, ConflictException, Controller, Get, HttpCode, NotFoundException, Param, Post,
 } from '@nestjs/common';
@@ -10,6 +12,7 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 
 const view = (w: Wallet) => ({ id: w.id, playerId: w.playerId, balance: w.balance.toJSON(), version: w.version });
 
+@UseGuards(ProviderAuthGuard)
 @Controller('wallets')
 export class WalletsController {
   constructor(private readonly wallets: WalletRepository) {}
