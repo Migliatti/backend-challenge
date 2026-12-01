@@ -1,8 +1,8 @@
 import { Injectable } from '@nestjs/common';
 import { MikroORM, type EntityManager } from '@mikro-orm/postgresql';
-import { Money } from '../../domain/money/money';
 import { Wallet, type OpeningMovement } from '../../domain/wallet/wallet';
 import { eventsForTransaction } from '../../domain/events/integration-event';
+import { fromCents, toCents } from '../database/money-mapper';
 import { enqueueOutbox } from '../outbox/outbox.publisher';
 
 export class WalletAlreadyExistsError extends Error {
@@ -13,13 +13,6 @@ export class WalletAlreadyExistsError extends Error {
 }
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-/** Money <-> integer cents as a decimal string (bigint-safe SQL parameter). */
-const toCents = (m: Money): string => m.toString().replace('.', '');
-const fromCents = (cents: string | number | bigint, currency: string): Money => {
-  const c = BigInt(cents);
-  return Money.from(`${c / 100n}.${(c % 100n).toString().padStart(2, '0')}`, currency);
-};
 
 @Injectable()
 export class WalletRepository {
