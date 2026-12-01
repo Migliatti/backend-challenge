@@ -17,7 +17,11 @@ export enum FailureCode {
   // VALIDATION_ERROR: missing or empty Idempotency-Key, invalid payload, kind OPENING, bad cursor
   ValidationError = 'VALIDATION_ERROR',
   // NOT_FOUND
-  /** Unknown wallet, or playerId that does not own it. Persisted as REJECTED (422) on POST, so the two cases are indistinguishable; GET returns 404. */
+  /**
+   * Unknown wallet, or playerId that does not own it. As a transaction outcome it is a business rejection:
+   * persisted as REJECTED with a null balance (422 on POST). A GET for a wallet that does not exist raises it
+   * with the NOT_FOUND outcome (404), so the code itself is the same on both surfaces.
+   */
   WalletNotFound = 'WALLET_NOT_FOUND',
   TransactionNotFound = 'TRANSACTION_NOT_FOUND',
   // IDEMPOTENCY_CONFLICT
@@ -31,7 +35,7 @@ export enum FailureCode {
    * The reference has the wrong kind or is not PROCESSED (e.g. REJECTED, PENDING_REFERENCE).
    * REFUND references a BET; ROLLBACK a BET, WIN or REFUND; WIN (with reference) a BET.
    */
-  InvalidReferenceKind = 'REFERENCE_KIND_INVALID',
+  ReferenceKindInvalid = 'REFERENCE_KIND_INVALID',
   /** Reversal amount differs from the reference (partial reversal is out of scope). */
   AmountMismatch = 'AMOUNT_MISMATCH',
   /** The reference already has a PROCESSED reversal (REFUND or ROLLBACK). */
@@ -71,13 +75,13 @@ export const HTTP_STATUS_BY_OUTCOME: Readonly<Record<OutcomeClass, number>> = Ob
 
 export const OUTCOME_BY_FAILURE_CODE: Readonly<Record<FailureCode, OutcomeClass>> = Object.freeze({
   [FailureCode.ValidationError]: OutcomeClass.InvalidPayload,
-  [FailureCode.WalletNotFound]: OutcomeClass.NotFound,
+  [FailureCode.WalletNotFound]: OutcomeClass.BusinessRejection,
   [FailureCode.TransactionNotFound]: OutcomeClass.NotFound,
   [FailureCode.IdempotencyConflict]: OutcomeClass.IdempotencyConflict,
   [FailureCode.InsufficientFunds]: OutcomeClass.BusinessRejection,
   [FailureCode.CurrencyMismatch]: OutcomeClass.BusinessRejection,
   [FailureCode.ReferenceMismatch]: OutcomeClass.BusinessRejection,
-  [FailureCode.InvalidReferenceKind]: OutcomeClass.BusinessRejection,
+  [FailureCode.ReferenceKindInvalid]: OutcomeClass.BusinessRejection,
   [FailureCode.AmountMismatch]: OutcomeClass.BusinessRejection,
   [FailureCode.ReferenceAlreadyReversed]: OutcomeClass.BusinessRejection,
   [FailureCode.ReversalWouldOverdraw]: OutcomeClass.BusinessRejection,
@@ -89,16 +93,28 @@ export const OUTCOME_BY_FAILURE_CODE: Readonly<Record<FailureCode, OutcomeClass>
 export const httpStatusForFailure = (code: FailureCode): number =>
   HTTP_STATUS_BY_OUTCOME[OUTCOME_BY_FAILURE_CODE[code]];
 
-/** Error carrying a FailureCode for outcomes that are not persisted (400/404/409/503). */
+/**
+ * WALLET_NOT_FOUND hides the balance: the caller may not own the wallet, so the transaction result
+ * carries no balance and its stored snapshot stays null. Every other outcome discloses the balance.
+ */
+export const discloseBalanceFor = (code: FailureCode | null | undefined): boolean =>
+  code !== FailureCode.WalletNotFound;
+
+/**
+ * Error carrying a FailureCode for outcomes that are not persisted (400/404/409/503).
+ * `outcome` defaults to the code's own class; a caller that needs another surface's status
+ * (e.g. a GET that finds no wallet: WalletNotFound with OutcomeClass.NotFound) names it explicitly.
+ */
 export class WageringError extends Error {
   constructor(
     readonly code: FailureCode,
     message: string,
+    readonly outcome: OutcomeClass = OUTCOME_BY_FAILURE_CODE[code],
   ) {
     super(message);
     this.name = 'WageringError';
   }
   get httpStatus(): number {
-    return httpStatusForFailure(this.code);
+    return HTTP_STATUS_BY_OUTCOME[this.outcome];
   }
 }

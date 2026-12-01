@@ -83,13 +83,13 @@ describe('applyTransaction WIN with reference (a BET of the same Round)', () => 
     const w = wallet('10.00');
     const t = winWithRef();
     applyTransaction(w, t, { at, reference: bet({ kind: WagerTransactionKind.Win }) });
-    expect([t.status, t.failureCode, w.version]).toEqual([WagerTransactionStatus.Rejected, FailureCode.InvalidReferenceKind, 3]);
+    expect([t.status, t.failureCode, w.version]).toEqual([WagerTransactionStatus.Rejected, FailureCode.ReferenceKindInvalid, 3]);
   });
   test('reference that is not PROCESSED is REFERENCE_KIND_INVALID', () => {
     const w = wallet('10.00');
     const t = winWithRef();
     applyTransaction(w, t, { at, reference: bet({ status: WagerTransactionStatus.Rejected }) });
-    expect([t.status, t.failureCode, w.version]).toEqual([WagerTransactionStatus.Rejected, FailureCode.InvalidReferenceKind, 3]);
+    expect([t.status, t.failureCode, w.version]).toEqual([WagerTransactionStatus.Rejected, FailureCode.ReferenceKindInvalid, 3]);
   });
   test('reference from another Round, player or provider is REFERENCE_MISMATCH', () => {
     const overs: Over[] = [{ roundId: 'r2' }, { playerId: 'p2' }, { providerId: 'other' }];

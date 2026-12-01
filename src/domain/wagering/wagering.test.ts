@@ -93,7 +93,7 @@ describe('failure code status map', () => {
   test('distinguishes each outcome class', () => {
     expect(String(FailureCode.ValidationError)).toBe('VALIDATION_ERROR');
     expect(httpStatusForFailure(FailureCode.ValidationError)).toBe(400);
-    expect(httpStatusForFailure(FailureCode.WalletNotFound)).toBe(404);
+    expect(httpStatusForFailure(FailureCode.WalletNotFound)).toBe(422);
     expect(httpStatusForFailure(FailureCode.IdempotencyConflict)).toBe(409);
     expect(httpStatusForFailure(FailureCode.InsufficientFunds)).toBe(422);
     expect(httpStatusForFailure(FailureCode.PermanentProcessingError)).toBe(500);

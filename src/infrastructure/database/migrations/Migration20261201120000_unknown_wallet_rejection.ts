@@ -8,6 +8,10 @@ import { Migration } from '@mikro-orm/migrations';
  * except a REJECTED WALLET_NOT_FOUND row, which is the only row allowed to
  * point at a missing wallet. Ledger entries keep their foreign key to wallets.
  *
+ * The trigger fires on insert and on update of wallet_id, status and failure_code, the
+ * only columns that can make a row point at a missing wallet or leave the REJECTED
+ * WALLET_NOT_FOUND state, so no write path can bypass the rule.
+ *
  * down() restores the foreign key and fails if such rows exist; it never deletes
  * audit rows.
  */
@@ -28,7 +32,7 @@ export class Migration20261201120000_unknown_wallet_rejection extends Migration 
       $$;`);
     this.addSql(`
       create trigger wager_transactions_wallet_must_exist
-        before insert on wager_transactions
+        before insert or update of wallet_id, status, failure_code on wager_transactions
         for each row execute function wager_transactions_wallet_must_exist();`);
   }
 

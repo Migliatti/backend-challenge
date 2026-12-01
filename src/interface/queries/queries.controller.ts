@@ -1,7 +1,7 @@
 import { UseGuards } from '@nestjs/common';
 import { ProviderAuthGuard } from '../auth/provider-auth.guard';
 import { Controller, Get, HttpException, Param, Query } from '@nestjs/common';
-import { FailureCode, WageringError } from '../../domain/wagering/failure-code';
+import { FailureCode, OutcomeClass, WageringError } from '../../domain/wagering/failure-code';
 import { QueriesRepository } from '../../infrastructure/queries/queries.repository';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -81,7 +81,7 @@ export class QueriesController {
       const n = parseLimit(limit);
       const after = cursor ? decodeCursor(cursor) : 0n;
       if (!UUID_RE.test(walletId) || !(await this.repo.walletExists(walletId)))
-        throw new WageringError(FailureCode.WalletNotFound, 'Wallet not found');
+        throw new WageringError(FailureCode.WalletNotFound, 'Wallet not found', OutcomeClass.NotFound);
       const rows = await this.repo.ledgerPage(walletId, after, n);
       const page = rows.slice(0, n);
       return {

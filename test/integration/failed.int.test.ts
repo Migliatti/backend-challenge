@@ -28,7 +28,7 @@ const sql = (q: string, p: unknown[] = []) => orm.em.getConnection().execute(q, 
 
 class BrokenRepository extends WageringRepository {
   constructor(orm: MikroORM, private readonly error: unknown) {
-    super(orm);
+    super(orm, testConfig());
   }
   protected override apply(): never {
     throw this.error;
@@ -60,7 +60,7 @@ describe('FAILED (permanent infrastructure error)', () => {
     expect(String(wallet!.balance_cents)).toBe('10000');
 
     // Terminal: a healthy retry with the same key replays FAILED instead of applying.
-    const again = await new WageringRepository(orm).submitTransaction(tx, new Date());
+    const again = await new WageringRepository(orm, testConfig()).submitTransaction(tx, new Date());
     expect(again).toMatchObject({ status: 'FAILED', failureCode: FailureCode.PermanentProcessingError, idempotentReplay: true });
   });
 

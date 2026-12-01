@@ -20,7 +20,7 @@ export interface AppConfig {
   sqsMaxAttempts: number;
   /** PENDING_REFERENCE reprocessing poll interval (0 disables). */
   pendingReferencePollMs: number;
-  /** Max wait, in ms, for the wallet row lock before the request fails as a transient 503. */
+  /** Max wait, in ms, for the wallet row lock before the request fails as a transient 503. Default 5000 lives in loadConfig only. */
   wagerLockTimeoutMs: number;
 }
 

@@ -1,11 +1,11 @@
-import { Inject, Injectable, Optional } from '@nestjs/common';
+import { Inject, Injectable } from '@nestjs/common';
 import { MikroORM } from '@mikro-orm/postgresql';
 import type { AppConfig } from '../../config';
 import { APP_CONFIG } from '../../tokens';
 import type { Money } from '../../domain/money/money';
 import { WagerTransaction, WagerTransactionStatus } from '../../domain/wallet/wager-transaction';
 import { applyTransaction } from '../../domain/wagering/apply-transaction';
-import { FailureCode, WageringError } from '../../domain/wagering/failure-code';
+import { FailureCode, WageringError, discloseBalanceFor } from '../../domain/wagering/failure-code';
 import { WagerTransactionRejected, eventsForTransaction } from '../../domain/events/integration-event';
 import { fromCents, toCents } from '../database/money-mapper';
 import { enqueueOutbox } from '../outbox/outbox.publisher';
@@ -14,9 +14,6 @@ import { classifyInfraError } from './infra-error';
 import {
   exec, loadReference, lockWallet, persistOutcome, setLockTimeout, type Run, type WagerTransactionRow,
 } from './wager-persistence';
-
-/** Default wait for the wallet row lock (ticket #24); overridden by WAGER_LOCK_TIMEOUT_MS. */
-export const DEFAULT_LOCK_TIMEOUT_MS = 5000;
 
 export interface SubmissionResult {
   transactionId: string;
@@ -48,9 +45,9 @@ export class WageringRepository {
 
   constructor(
     private readonly orm: MikroORM,
-    @Optional() @Inject(APP_CONFIG) config?: Pick<AppConfig, 'wagerLockTimeoutMs'>,
+    @Inject(APP_CONFIG) config: Pick<AppConfig, 'wagerLockTimeoutMs'>,
   ) {
-    this.lockTimeoutMs = config?.wagerLockTimeoutMs ?? DEFAULT_LOCK_TIMEOUT_MS;
+    this.lockTimeoutMs = config.wagerLockTimeoutMs;
   }
 
   async submitTransaction(tx: WagerTransaction, now: Date, inbox?: InboxReceipt): Promise<SubmissionResult> {
@@ -114,7 +111,7 @@ export class WageringRepository {
       await enqueueOutbox(run, eventsForTransaction(tx, wallet, entry, { correlationId: tx.idempotencyKey, at: now }));
       return {
         transactionId: tx.id, status: tx.status,
-        balance: tx.failureCode === FailureCode.WalletNotFound ? undefined : wallet.balance,
+        balance: discloseBalanceFor(tx.failureCode) ? wallet.balance : undefined,
         failureCode: tx.failureCode,
         idempotentReplay: false,
       } satisfies SubmissionResult;
@@ -171,13 +168,13 @@ export class WageringRepository {
     if (row.idempotency_key !== tx.idempotencyKey || row.payload_hash !== tx.payloadHash)
       throw new WageringError(FailureCode.IdempotencyConflict, 'Idempotency-Key already used with a different payload');
     const currency = String(row.currency).trim();
-    const walletNotFound = row.failure_code === FailureCode.WalletNotFound;
-    if (row.result_balance_cents == null && !walletNotFound)
+    const disclosed = discloseBalanceFor(row.failure_code);
+    if (row.result_balance_cents == null && disclosed)
       throw new WageringError(FailureCode.TemporarilyUnavailable, 'Original request still in flight; retry');
     return {
       transactionId: row.id,
       status: row.status,
-      balance: walletNotFound ? undefined : fromCents(row.result_balance_cents as string | number, currency),
+      balance: disclosed ? fromCents(row.result_balance_cents as string | number, currency) : undefined,
       failureCode: row.failure_code ?? undefined,
       idempotentReplay: true,
     };

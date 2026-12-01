@@ -30,6 +30,9 @@ export const HTTP_STATUS_BY_TX_STATUS: Readonly<Record<WagerTransactionStatus, n
   [WagerTransactionStatus.Failed]: HTTP_STATUS_BY_OUTCOME[OutcomeClass.PermanentFailure],
 });
 
+/** Advisory delay sent with every transient 503 (ticket #24). */
+export const RETRY_AFTER_SECONDS = 1;
+
 @UseGuards(ProviderAuthGuard)
 @Controller('wagering/transactions')
 export class WageringController {
@@ -59,9 +62,6 @@ export class WageringController {
     }
   }
 }
-
-/** Advisory delay sent with every transient 503 (ticket #24). */
-export const RETRY_AFTER_SECONDS = 1;
 
 /** Metrics + structured log for a resolved submission (shared by HTTP and SQS paths). */
 export function recordOutcome(

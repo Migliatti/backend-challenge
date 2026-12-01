@@ -2,7 +2,7 @@ import {
   ChangeMessageVisibilityCommand, DeleteMessageCommand, GetQueueUrlCommand, ReceiveMessageCommand,
   SendMessageCommand, type Message, type SQSClient,
 } from '@aws-sdk/client-sqs';
-import { FailureCode, OUTCOME_BY_FAILURE_CODE, OutcomeClass, WageringError } from '../../domain/wagering/failure-code';
+import { FailureCode, OutcomeClass, WageringError } from '../../domain/wagering/failure-code';
 import { parseTransaction, recordError, recordOutcome } from './wagering.controller';
 import { log } from '../../infrastructure/observability/logger';
 import { metrics } from '../../infrastructure/observability/metrics';
@@ -29,7 +29,7 @@ type Disposition = 'ack' | 'retry' | 'dlq';
 export function dispositionFor(err: unknown): Disposition {
   if (err instanceof SyntaxError) return 'dlq'; // malformed JSON never becomes valid
   if (!(err instanceof WageringError)) return 'retry';
-  switch (OUTCOME_BY_FAILURE_CODE[err.code]) {
+  switch (err.outcome) {
     case OutcomeClass.TransientFailure: return 'retry';
     case OutcomeClass.NotFound:
     case OutcomeClass.IdempotencyConflict:

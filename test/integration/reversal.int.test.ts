@@ -190,6 +190,27 @@ describe('POST /wagering/transactions (REFUND/ROLLBACK)', () => {
     expect(await walletOf(other.walletId)).toMatchObject({ balance: { amount: '60.00' } });
   });
 
+  test('REFUND/ROLLBACK with a missing reference but a wrong player or currency is rejected, not PENDING (422)', async () => {
+    const w = await newWallet('100.00');
+    const missing = { externalTransactionId: randomUUID() };
+    for (const kind of ['REFUND', 'ROLLBACK']) {
+      const stranger = { walletId: w.walletId, playerId: randomUUID() };
+      const notOwner = await submit(reverse(stranger, kind, missing));
+      expect(notOwner).toMatchObject({ status: 422, json: { status: 'REJECTED', failureCode: 'WALLET_NOT_FOUND', balance: null } });
+      const usd = await submit(reverse(w, kind, missing, '40.00', { money: { amount: '40.00', currency: 'USD' } }));
+      expect(usd).toMatchObject({ status: 422, json: { status: 'REJECTED', failureCode: 'CURRENCY_MISMATCH' } });
+    }
+    expect(await walletOf(w.walletId)).toMatchObject({ balance: { amount: '100.00' } });
+  });
+
+  test('REFUND/ROLLBACK with a missing reference and the right owner and currency is PENDING_REFERENCE (202)', async () => {
+    const w = await newWallet('100.00');
+    for (const kind of ['REFUND', 'ROLLBACK']) {
+      const r = await submit(reverse(w, kind, { externalTransactionId: randomUUID() }));
+      expect(r).toMatchObject({ status: 202, json: { status: 'PENDING_REFERENCE' } });
+    }
+  });
+
   test('REFUND of a WIN or of a declined BET is REFERENCE_KIND_INVALID (422), no balance change', async () => {
     const w = await newWallet('100.00');
     const win = body(w, 'WIN', '10.00');

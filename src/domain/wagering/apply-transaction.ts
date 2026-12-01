@@ -94,7 +94,7 @@ function referenceViolation(
   if (ref.providerId !== tx.providerId || ref.playerId !== tx.playerId || ref.walletId !== tx.walletId ||
     ref.roundId !== tx.roundId) return FailureCode.ReferenceMismatch;
   if (ref.money.currency !== tx.money.currency) return FailureCode.ReferenceMismatch;
-  if (!allowed?.has(ref.kind) || ref.status !== WagerTransactionStatus.Processed) return FailureCode.InvalidReferenceKind;
+  if (!allowed?.has(ref.kind) || ref.status !== WagerTransactionStatus.Processed) return FailureCode.ReferenceKindInvalid;
   return undefined;
 }
 /** Ledger direction each reversible kind originally applied. */
@@ -110,17 +110,19 @@ const ORIGINAL_DIRECTION: Partial<Record<WagerTransactionKind, LedgerDirection>>
  * (reprocessing is ticket 11).
  */
 export function applyReversal(wallet: Wallet, tx: WagerTransaction, opts: Opts): { entry?: WalletLedgerEntry } {
+  const reject = (code: FailureCode) => {
+    tx.reject(code, opts.at);
+    return {};
+  };
+  // Ownership and currency are facts of the request itself, so they are judged before the reference
+  // is needed: a wrong player or currency is terminal even when the reference has not arrived yet.
+  const own = ownershipViolation(wallet, tx);
+  if (own) return reject(own);
   const ref = opts.reference;
   if (!ref) {
     tx.markPendingReference();
     return {};
   }
-  const reject = (code: FailureCode) => {
-    tx.reject(code, opts.at);
-    return {};
-  };
-  const own = ownershipViolation(wallet, tx);
-  if (own) return reject(own);
   const violation = referenceViolation(tx, ref, REVERSIBLE[tx.kind]);
   if (violation) return reject(violation);
   if (!ref.money.equals(tx.money)) return reject(FailureCode.AmountMismatch);

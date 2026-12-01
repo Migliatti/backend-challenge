@@ -43,7 +43,7 @@ afterAll(async () => {
 
 type Submitter = Pick<WageringRepository, 'submitTransaction'>;
 const sql = (q: string, p: unknown[] = []) => orm.em.getConnection().execute(q, p);
-const repo = () => new WageringRepository(orm);
+const repo = () => new WageringRepository(orm, testConfig());
 
 function message(w: TestWallet, over: Record<string, unknown> = {}) {
   const ext = randomUUID();
