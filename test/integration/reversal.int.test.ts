@@ -108,4 +108,61 @@ describe('POST /wagering/transactions (REFUND/ROLLBACK)', () => {
     );
     await expect(dup).rejects.toThrow(/reversal_once/);
   });
+
+  const ledgerCount = async (walletId: string) => {
+    const [row] = await sql('select count(*) as n from wallet_ledger_entries where wallet_id = ?', [walletId]);
+    return Number(row!.n);
+  };
+
+  test('BET reversed by REFUND cannot be ROLLBACK-ed: ALREADY_REVERSED, no balance or ledger change', async () => {
+    const w = await newWallet();
+    const bet = body(w, 'BET', '40.00');
+    await submit(bet);
+    expect(await submit(reverse(w, 'REFUND', bet))).toMatchObject({ status: 200, json: { status: 'PROCESSED' } });
+    const ledgerBefore = await ledgerCount(w.walletId);
+    const r = await submit(reverse(w, 'ROLLBACK', bet));
+    expect(r).toMatchObject({ status: 422, json: { status: 'REJECTED', failureCode: 'ALREADY_REVERSED' } });
+    expect(await walletOf(w.walletId)).toMatchObject({ balance: { amount: '100.00' } });
+    expect(await ledgerCount(w.walletId)).toBe(ledgerBefore);
+  });
+
+  test('BET reversed by ROLLBACK cannot be REFUND-ed: ALREADY_REVERSED, no balance or ledger change', async () => {
+    const w = await newWallet();
+    const bet = body(w, 'BET', '40.00');
+    await submit(bet);
+    expect(await submit(reverse(w, 'ROLLBACK', bet))).toMatchObject({ status: 200, json: { status: 'PROCESSED' } });
+    const ledgerBefore = await ledgerCount(w.walletId);
+    const r = await submit(reverse(w, 'REFUND', bet));
+    expect(r).toMatchObject({ status: 422, json: { status: 'REJECTED', failureCode: 'ALREADY_REVERSED' } });
+    expect(await walletOf(w.walletId)).toMatchObject({ balance: { amount: '100.00' } });
+    expect(await ledgerCount(w.walletId)).toBe(ledgerBefore);
+  });
+
+  test('database forbids a PROCESSED ROLLBACK of a reference already reversed by REFUND', async () => {
+    const w = await newWallet();
+    const bet = body(w, 'BET', '40.00');
+    await submit(bet);
+    const r = await submit(reverse(w, 'REFUND', bet));
+    const [row] = await sql('select * from wager_transactions where id = ?', [r.json.transactionId]);
+    const dup = sql(
+      `insert into wager_transactions (id, provider_id, external_transaction_id, idempotency_key, payload_hash, wallet_id,
+         player_id, round_id, game_id, kind, amount_cents, currency, status, reference_transaction_id, created_at)
+       values (?, ?, ?, ?, 'h', ?, ?, ?, ?, 'ROLLBACK', 4000, 'BRL', 'PROCESSED', ?, now())`,
+      [randomUUID(), 'provider-a', randomUUID(), randomUUID(), w.walletId, w.playerId, 'round-1', 'game-1',
+        row!.reference_transaction_id],
+    );
+    await expect(dup).rejects.toThrow(/reversal_once/);
+  });
+
+  test('ROLLBACK of a REFUND is still allowed', async () => {
+    const w = await newWallet();
+    const bet = body(w, 'BET', '40.00');
+    await submit(bet);
+    const refund = reverse(w, 'REFUND', bet);
+    const r1 = await submit(refund);
+    expect(r1).toMatchObject({ status: 200, json: { status: 'PROCESSED', balance: { amount: '100.00' } } });
+    const r2 = await submit(reverse(w, 'ROLLBACK', refund));
+    expect(r2).toMatchObject({ status: 200, json: { status: 'PROCESSED', balance: { amount: '60.00' } } });
+    expect(await walletOf(w.walletId)).toMatchObject({ balance: { amount: '60.00' } });
+  });
 });
