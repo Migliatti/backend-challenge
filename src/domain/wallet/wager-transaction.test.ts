@@ -28,7 +28,7 @@ const inStatus = (status: WagerTransactionStatus): WagerTransaction => {
     createdAt: at, status,
     ...(status === WagerTransactionStatus.Processed ? { processedAt: at } : {}),
     ...(status === WagerTransactionStatus.Rejected ? { failureCode: FailureCode.InsufficientFunds, processedAt: at } : {}),
-    ...(status === WagerTransactionStatus.Failed ? { failureCode: FailureCode.InternalError, processedAt: at } : {}),
+    ...(status === WagerTransactionStatus.Failed ? { failureCode: FailureCode.PermanentProcessingError, processedAt: at } : {}),
   };
   return WagerTransaction.rehydrate(state);
 };
@@ -79,8 +79,8 @@ describe('WagerTransaction valid transitions', () => {
   });
   test('PENDING -> FAILED carries the failure code', () => {
     const t = submitted(WagerTransactionKind.Bet);
-    t.fail(FailureCode.InternalError, at);
-    expect([t.status, t.failureCode]).toEqual([WagerTransactionStatus.Failed, FailureCode.InternalError]);
+    t.fail(FailureCode.PermanentProcessingError, at);
+    expect([t.status, t.failureCode]).toEqual([WagerTransactionStatus.Failed, FailureCode.PermanentProcessingError]);
   });
   test('PENDING -> PENDING_REFERENCE', () => {
     const t = submitted(WagerTransactionKind.Refund);
@@ -100,7 +100,7 @@ describe('WagerTransaction valid transitions', () => {
   });
   test('PENDING_REFERENCE -> FAILED', () => {
     const t = inStatus(WagerTransactionStatus.PendingReference);
-    t.fail(FailureCode.InternalError, at);
+    t.fail(FailureCode.PermanentProcessingError, at);
     expect(t.status).toBe(WagerTransactionStatus.Failed);
   });
 });
@@ -111,7 +111,7 @@ describe('WagerTransaction transitions out of a terminal state', () => {
     expect(() => t().markProcessed(undefined, at)).toThrow(InvalidTransactionStateError);
     expect(() => t().markPendingReference()).toThrow(InvalidTransactionStateError);
     expect(() => t().reject(FailureCode.InsufficientFunds, at)).toThrow(InvalidTransactionStateError);
-    expect(() => t().fail(FailureCode.InternalError, at)).toThrow(InvalidTransactionStateError);
+    expect(() => t().fail(FailureCode.PermanentProcessingError, at)).toThrow(InvalidTransactionStateError);
   });
 
   test('a terminal transaction keeps its status and failure code after a rejected transition', () => {

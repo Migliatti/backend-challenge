@@ -53,7 +53,7 @@ async function holdWalletLock(walletId: string) {
 }
 
 describe('lock_timeout on the wallet row lock (ticket #24)', () => {
-  test('a lock held beyond lock_timeout is a 503 TRANSIENT_FAILURE with Retry-After, and nothing is persisted', async () => {
+  test('a lock held beyond lock_timeout is a 503 TEMPORARILY_UNAVAILABLE with Retry-After, and nothing is persisted', async () => {
     const w = await createTestWallet(app);
     const ext = randomUUID();
     const release = await holdWalletLock(w.walletId);
@@ -63,7 +63,7 @@ describe('lock_timeout on the wallet row lock (ticket #24)', () => {
       const elapsed = performance.now() - started;
       expect(res.status).toBe(503);
       expect(res.headers.get('retry-after')).toMatch(/^\d+$/);
-      expect(await res.json()).toMatchObject({ failureCode: 'TRANSIENT_FAILURE' });
+      expect(await res.json()).toMatchObject({ failureCode: 'TEMPORARILY_UNAVAILABLE' });
       expect(elapsed).toBeLessThan(LOCK_TIMEOUT_MS * 10); // bounded by lock_timeout, not hung
     } finally {
       release();

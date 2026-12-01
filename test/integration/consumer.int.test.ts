@@ -139,7 +139,7 @@ describe('SQS consumer with inbox', () => {
     const real = repo();
     const flaky: Submitter = {
       submitTransaction: async (tx, now, inbox) => {
-        if (tx.idempotencyKey === msg.data.idempotencyKey && calls++ < 2) throw new WageringError(FailureCode.TransientFailure, 'db hiccup');
+        if (tx.idempotencyKey === msg.data.idempotencyKey && calls++ < 2) throw new WageringError(FailureCode.TemporarilyUnavailable, 'db hiccup');
         return real.submitTransaction(tx, now, inbox);
       },
     };
@@ -154,7 +154,7 @@ describe('SQS consumer with inbox', () => {
     const msg = message(w);
     const down: Submitter = {
       submitTransaction: async (tx, now, inbox) => {
-        if (tx.idempotencyKey === msg.data.idempotencyKey) throw new WageringError(FailureCode.TransientFailure, 'db down');
+        if (tx.idempotencyKey === msg.data.idempotencyKey) throw new WageringError(FailureCode.TemporarilyUnavailable, 'db down');
         return repo().submitTransaction(tx, now, inbox);
       },
     };

@@ -11,7 +11,7 @@
  *   - IDEMPOTENCY_CONFLICT  409  same key, different payload; do not resend
  *   - BUSINESS_REJECTION    422  persisted as REJECTED; terminal, replays return the same
  *   - PERMANENT_FAILURE     500  persisted as FAILED; terminal
- *   - TRANSIENT_FAILURE     503  infrastructure hiccup; safe to resend with the same key
+ *   - TEMPORARILY_UNAVAILABLE 503  infrastructure hiccup; safe to resend with the same key (Retry-After sent)
  */
 export enum FailureCode {
   // VALIDATION_ERROR: missing or empty Idempotency-Key, invalid payload, kind OPENING, bad cursor
@@ -39,10 +39,11 @@ export enum FailureCode {
   ReversalInsufficientFunds = 'REVERSAL_INSUFFICIENT_FUNDS',
   /** The reversal's reference never arrived within the PENDING_REFERENCE retry limit/TTL. */
   ReferenceNotFound = 'REFERENCE_NOT_FOUND',
-  // TRANSIENT_FAILURE
-  TransientFailure = 'TRANSIENT_FAILURE',
+  /** Infrastructure hiccup (connection loss, lock timeout, serialization failure): safe to resend with the same key (503 + Retry-After). */
+  TemporarilyUnavailable = 'TEMPORARILY_UNAVAILABLE',
   // PERMANENT_FAILURE
-  InternalError = 'INTERNAL_ERROR',
+  /** Permanent infrastructure error; the transaction is persisted as FAILED (500). */
+  PermanentProcessingError = 'PERMANENT_PROCESSING_ERROR',
 }
 
 export enum OutcomeClass {
@@ -81,8 +82,8 @@ export const OUTCOME_BY_FAILURE_CODE: Readonly<Record<FailureCode, OutcomeClass>
   [FailureCode.AlreadyReversed]: OutcomeClass.BusinessRejection,
   [FailureCode.ReversalInsufficientFunds]: OutcomeClass.BusinessRejection,
   [FailureCode.ReferenceNotFound]: OutcomeClass.BusinessRejection,
-  [FailureCode.TransientFailure]: OutcomeClass.TransientFailure,
-  [FailureCode.InternalError]: OutcomeClass.PermanentFailure,
+  [FailureCode.TemporarilyUnavailable]: OutcomeClass.TransientFailure,
+  [FailureCode.PermanentProcessingError]: OutcomeClass.PermanentFailure,
 });
 
 export const httpStatusForFailure = (code: FailureCode): number =>

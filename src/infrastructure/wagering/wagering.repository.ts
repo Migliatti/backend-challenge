@@ -58,7 +58,7 @@ export class WageringRepository {
     try {
       fresh = await this.process(tx, now, inbox);
     } catch (err) {
-      if (classifyInfraError(err).code !== FailureCode.InternalError) throw err;
+      if (classifyInfraError(err).code !== FailureCode.PermanentProcessingError) throw err;
       fresh = await this.recordFailed(tx, now, inbox).catch(() => { throw err; });
     }
     return fresh ?? this.resolveDuplicate(tx);
@@ -133,7 +133,7 @@ export class WageringRepository {
       const [w] = await run('select balance_cents, currency from wallets where id = ?', [tx.walletId]);
       if (!w) return undefined;
       const failed = WagerTransaction.rehydrate({ ...stateOf(tx), status: WagerTransactionStatus.Pending });
-      failed.fail(FailureCode.InternalError, now);
+      failed.fail(FailureCode.PermanentProcessingError, now);
       const inserted = await run(
         `insert into wager_transactions (id, provider_id, external_transaction_id, idempotency_key, payload_hash,
            wallet_id, player_id, round_id, game_id, kind, amount_cents, currency, reference_external_transaction_id,
@@ -166,13 +166,13 @@ export class WageringRepository {
        order by (idempotency_key = ?) desc limit 1`,
       [tx.idempotencyKey, tx.providerId, tx.externalTransactionId, tx.idempotencyKey],
     )) as WagerTransactionRow[];
-    if (!row) throw new WageringError(FailureCode.TransientFailure, 'Duplicate vanished; retry');
+    if (!row) throw new WageringError(FailureCode.TemporarilyUnavailable, 'Duplicate vanished; retry');
     if (row.idempotency_key !== tx.idempotencyKey || row.payload_hash !== tx.payloadHash)
       throw new WageringError(FailureCode.IdempotencyConflict, 'Idempotency-Key already used with a different payload');
     const currency = String(row.currency).trim();
     const walletNotFound = row.failure_code === FailureCode.WalletNotFound;
     if (row.result_balance_cents == null && !walletNotFound)
-      throw new WageringError(FailureCode.TransientFailure, 'Original request still in flight; retry');
+      throw new WageringError(FailureCode.TemporarilyUnavailable, 'Original request still in flight; retry');
     return {
       transactionId: row.id,
       status: row.status,

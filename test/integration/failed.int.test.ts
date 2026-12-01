@@ -48,12 +48,12 @@ describe('FAILED (permanent infrastructure error)', () => {
     const w = await createTestWallet(app);
     const tx = bet(w);
     const r = await new BrokenRepository(orm, new Error('invariant broken')).submitTransaction(tx, new Date());
-    expect(r).toMatchObject({ status: 'FAILED', failureCode: FailureCode.InternalError, idempotentReplay: false });
+    expect(r).toMatchObject({ status: 'FAILED', failureCode: FailureCode.PermanentProcessingError, idempotentReplay: false });
     expect(r.balance?.toString()).toBe('100.00');
     expect(HTTP_STATUS_BY_TX_STATUS[WagerTransactionStatus.Failed]).toBe(500);
 
     const [row] = await sql('select status, failure_code, processed_at from wager_transactions where id = ?', [tx.id]);
-    expect(row).toMatchObject({ status: 'FAILED', failure_code: 'INTERNAL_ERROR' });
+    expect(row).toMatchObject({ status: 'FAILED', failure_code: 'PERMANENT_PROCESSING_ERROR' });
     expect(row!.processed_at).not.toBeNull();
     expect(await sql('select 1 from wallet_ledger_entries where transaction_id = ?', [tx.id])).toHaveLength(0);
     const [wallet] = await sql('select balance_cents from wallets where id = ?', [w.walletId]);
@@ -61,7 +61,7 @@ describe('FAILED (permanent infrastructure error)', () => {
 
     // Terminal: a healthy retry with the same key replays FAILED instead of applying.
     const again = await new WageringRepository(orm).submitTransaction(tx, new Date());
-    expect(again).toMatchObject({ status: 'FAILED', failureCode: FailureCode.InternalError, idempotentReplay: true });
+    expect(again).toMatchObject({ status: 'FAILED', failureCode: FailureCode.PermanentProcessingError, idempotentReplay: true });
   });
 
   test('over HTTP: a permanent error answers 500 FAILED, and the same key replays 500', async () => {
@@ -86,11 +86,11 @@ describe('FAILED (permanent infrastructure error)', () => {
         });
       const res = await submit();
       expect(res.status).toBe(500);
-      expect(await res.json()).toMatchObject({ status: 'FAILED', failureCode: 'INTERNAL_ERROR', idempotentReplay: false });
+      expect(await res.json()).toMatchObject({ status: 'FAILED', failureCode: 'PERMANENT_PROCESSING_ERROR', idempotentReplay: false });
 
       const replay = await submit();
       expect(replay.status).toBe(500);
-      expect(await replay.json()).toMatchObject({ status: 'FAILED', failureCode: 'INTERNAL_ERROR', idempotentReplay: true });
+      expect(await replay.json()).toMatchObject({ status: 'FAILED', failureCode: 'PERMANENT_PROCESSING_ERROR', idempotentReplay: true });
       const [wallet] = await sql('select balance_cents from wallets where id = ?', [w.walletId]);
       expect(String(wallet!.balance_cents)).toBe('10000'); // no balance effect from the failed BET
     } finally {
@@ -102,7 +102,7 @@ describe('FAILED (permanent infrastructure error)', () => {
   test('transient and domain errors are not recorded as FAILED', async () => {
     const w = await createTestWallet(app);
     for (const err of [
-      new WageringError(FailureCode.TransientFailure, 'x'),
+      new WageringError(FailureCode.TemporarilyUnavailable, 'x'),
       Object.assign(new Error('conn'), { code: 'ECONNRESET' }),
     ]) {
       const tx = bet(w);

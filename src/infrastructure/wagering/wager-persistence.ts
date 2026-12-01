@@ -133,5 +133,5 @@ export async function persistOutcome(run: Run, tx: WagerTransaction, wallet: Wal
     'update wallets set balance_cents = ?, version = ?, updated_at = ? where id = ? and version = ? returning id',
     [toCents(wallet.balance), wallet.version, wallet.updatedAt, wallet.id, wallet.version - 1],
   );
-  if (updated.length !== 1) throw new WageringError(FailureCode.TransientFailure, 'Concurrent wallet update');
+  if (updated.length !== 1) throw new WageringError(FailureCode.TemporarilyUnavailable, 'Concurrent wallet update');
 }

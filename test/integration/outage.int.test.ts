@@ -46,7 +46,7 @@ afterAll(async () => {
 const ready = () => fetch(`${app.url}/health/ready`).then((r) => r.status);
 
 describe('temporary infrastructure unavailability', () => {
-  test('Postgres down: 503 TRANSIENT_FAILURE and not ready; after restart the same key is processed once', async () => {
+  test('Postgres down: 503 TEMPORARILY_UNAVAILABLE and not ready; after restart the same key is processed once', async () => {
     const w = await createTestWallet(app);
     const ext = randomUUID();
     const key = `provider-a:${ext}`;
@@ -64,7 +64,7 @@ describe('temporary infrastructure unavailability', () => {
       const res = await submit();
       expect(res.status).toBe(503);
       expect(res.headers.get('retry-after')).toMatch(/^\d+$/);
-      expect(await res.json()).toMatchObject({ failureCode: 'TRANSIENT_FAILURE' });
+      expect(await res.json()).toMatchObject({ failureCode: 'TEMPORARILY_UNAVAILABLE' });
       expect(await ready()).toBe(503);
     } finally {
       start('postgres');

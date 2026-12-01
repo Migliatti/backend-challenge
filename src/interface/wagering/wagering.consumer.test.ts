@@ -42,7 +42,7 @@ describe('dispositionFor', () => {
   });
   test('unclassified errors are transient (retry)', () => {
     expect(dispositionFor(new Error('boom'))).toBe('retry');
-    expect(dispositionFor(new WageringError(FailureCode.TransientFailure, 'x'))).toBe('retry');
+    expect(dispositionFor(new WageringError(FailureCode.TemporarilyUnavailable, 'x'))).toBe('retry');
   });
   test('business outcomes are acked', () => {
     expect(dispositionFor(new WageringError(FailureCode.WalletNotFound, 'x'))).toBe('ack');

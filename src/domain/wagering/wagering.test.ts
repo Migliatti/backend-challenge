@@ -50,9 +50,9 @@ describe('WagerTransaction transitions', () => {
     expect([r.status, r.failureCode]).toEqual([WagerTransactionStatus.Rejected, FailureCode.InsufficientFunds]);
     expect(() => r.markProcessed(undefined, at)).toThrow(InvalidTransactionStateError);
     const f = bet('1.00');
-    f.fail(FailureCode.InternalError, at);
+    f.fail(FailureCode.PermanentProcessingError, at);
     expect(f.status).toBe(WagerTransactionStatus.Failed);
-    expect(() => f.fail(FailureCode.InternalError)).toThrow(InvalidTransactionStateError);
+    expect(() => f.fail(FailureCode.PermanentProcessingError)).toThrow(InvalidTransactionStateError);
   });
   test('matchesPayload compares hashes', () => {
     expect(bet('1.00').matchesPayload('h1')).toBe(true);
@@ -96,7 +96,7 @@ describe('failure code status map', () => {
     expect(httpStatusForFailure(FailureCode.WalletNotFound)).toBe(404);
     expect(httpStatusForFailure(FailureCode.IdempotencyConflict)).toBe(409);
     expect(httpStatusForFailure(FailureCode.InsufficientFunds)).toBe(422);
-    expect(httpStatusForFailure(FailureCode.InternalError)).toBe(500);
-    expect(httpStatusForFailure(FailureCode.TransientFailure)).toBe(503);
+    expect(httpStatusForFailure(FailureCode.PermanentProcessingError)).toBe(500);
+    expect(httpStatusForFailure(FailureCode.TemporarilyUnavailable)).toBe(503);
   });
 });
