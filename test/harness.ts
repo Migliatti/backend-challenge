@@ -15,8 +15,8 @@ import { ensureInfra } from './infra';
  * append-only and cannot be truncated). Create your own rows with unique IDs
  * (e.g. `createTestWallet`) and filter every assertion by those IDs.
  */
-export function testConfig(): AppConfig {
-  return { ...loadConfig(), readyTimeoutMs: 1500 };
+export function testConfig(env: Record<string, string> = {}): AppConfig {
+  return { ...loadConfig({ ...process.env, ...env }), readyTimeoutMs: 1500 };
 }
 
 // Fail fast with a clear hint when containers are not running.

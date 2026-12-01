@@ -104,6 +104,21 @@ export const CATALOG = {
     help: 'PENDING_REFERENCE transactions given up after the retry budget.',
     labels: [],
   },
+  pending_reference_retries_total: {
+    type: 'counter',
+    help: 'PENDING_REFERENCE lookups that missed the reference and scheduled another attempt.',
+    labels: [],
+  },
+  pending_reference_lease_lost_total: {
+    type: 'counter',
+    help: 'Pending-worker claims dropped because another claim took the row after the lease ran out.',
+    labels: [],
+  },
+  pending_reference_transient_errors_total: {
+    type: 'counter',
+    help: 'Pending-worker rows rolled back on a transient error, without consuming an attempt.',
+    labels: [],
+  },
   wallet_reconciliation_divergence_total: {
     type: 'counter',
     help: 'Reconciliations whose stored balance differs from the ledger.',
@@ -157,6 +172,9 @@ export function createMetrics(target: Registry) {
     pendingReferenceTransactions: gauge('pending_reference_transactions'),
     pendingReferenceAttempts: counter('pending_reference_attempts_total'),
     pendingReferenceExpired: counter('pending_reference_expired_total'),
+    pendingReferenceRetries: counter('pending_reference_retries_total'),
+    pendingReferenceLeaseLost: counter('pending_reference_lease_lost_total'),
+    pendingReferenceTransientErrors: counter('pending_reference_transient_errors_total'),
     walletReconciliationDivergence: counter('wallet_reconciliation_divergence_total'),
     walletReconciliations: counter('wallet_reconciliations_total'),
   };

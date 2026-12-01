@@ -167,7 +167,14 @@ Lidas em `src/config.ts`; os padrões servem ao desenvolvimento local. Configura
 | `SQS_MAX_ATTEMPTS` | `5` | Tentativas de uma mensagem com falha transitória ou não classificada antes de ir para a DLQ. |
 | `READY_TIMEOUT_MS` | `3000` | Orçamento de cada checagem de dependência em `GET /health/ready`. |
 | `OUTBOX_POLL_MS` | `1000` | Intervalo de publicação do outbox (papel `outbox`). |
-| `PENDING_REFERENCE_POLL_MS` | `1000` | Intervalo do reprocessamento de `PENDING_REFERENCE` (papel `pending-worker`; `0` desliga). |
+| `PENDING_REFERENCE_POLL_MS` | `500` | Intervalo da varredura de `PENDING_REFERENCE` (papel `pending-worker`; `0` desliga). |
+| `PENDING_REFERENCE_BATCH_SIZE` | `50` | Linhas arrendadas e processadas por varredura do `pending-worker`. Inteiro de 1 a 1000. |
+| `PENDING_REFERENCE_LEASE_MS` | `30000` | Tempo em que uma varredura reserva as linhas que arrendou; se a instância morrer, outra as retoma depois dele. Inteiro positivo, até 7 dias. |
+| `PENDING_REFERENCE_MAX_ATTEMPTS` | `10` | Consultas da referência, feitas pelo worker, que não a encontram antes de `REJECTED` com `REFERENCE_NOT_FOUND`. Inteiro de 1 a 1000. |
+| `PENDING_REFERENCE_TTL_MS` | `900000` | TTL (15 min) contado desde que a transação ficou `PENDING_REFERENCE`; o que vier primeiro com o limite de tentativas expira a transação. |
+| `PENDING_REFERENCE_BACKOFF_BASE_MS` | `1000` | Atraso da primeira consulta após a submissão; cada atraso seguinte é multiplicado pelo fator. |
+| `PENDING_REFERENCE_BACKOFF_FACTOR` | `2` | Fator do backoff exponencial (inteiro de 1 a 10; `1` mantém o atraso constante). |
+| `PENDING_REFERENCE_BACKOFF_CAP_MS` | `60000` | Teto de cada atraso do backoff. |
 | `LOG_LEVEL` | `info` (`silent` com `NODE_ENV=test`) | Nível mínimo dos logs JSON no stdout: `fatal`, `error`, `warn`, `info`, `debug`, `trace` ou `silent`. |
 | `INSTANCE_ID` | um id novo a cada boot | Identifica o processo em cada linha de log (campo `instanceId`); letras, dígitos, `.`, `_`, `:` ou `-`. |
 

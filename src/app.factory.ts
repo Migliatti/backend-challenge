@@ -4,6 +4,7 @@ import {
 } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { MikroOrmModule } from '@mikro-orm/nestjs';
+import { MikroORM } from '@mikro-orm/postgresql';
 import { SQSClient } from '@aws-sdk/client-sqs';
 import type { NextFunction, Request, Response } from 'express';
 import type { AppConfig, Role } from './config';
@@ -19,6 +20,8 @@ import { WageringRepository } from './infrastructure/wagering/wagering.repositor
 import { OutboxWorker } from './interface/outbox/outbox.worker';
 import { WagerConsumerWorker } from './interface/wagering/wagering.consumer.worker';
 import { PendingReferenceWorker } from './interface/wagering/pending-reference.worker';
+import { PendingReferenceReprocessor } from './application/wagering/pending-reference.reprocessor';
+import { PendingReferenceRepository } from './infrastructure/wagering/pending-reference.repository';
 import { QueriesController } from './interface/queries/queries.controller';
 import { QueriesRepository } from './infrastructure/queries/queries.repository';
 import { ObservabilityController } from './interface/observability/observability.controller';
@@ -32,6 +35,18 @@ interface RoleModule {
 }
 
 /**
+ * Composition of the PENDING_REFERENCE reprocessor: the Postgres store (with the wallet lock timeout) and
+ * the settings from config. Used by the pending-worker role and by the integration tests that drive a sweep.
+ */
+export function createPendingReferenceReprocessor(orm: MikroORM, config: AppConfig): PendingReferenceReprocessor {
+  return new PendingReferenceReprocessor(new PendingReferenceRepository(orm, config.wagerLockTimeoutMs), {
+    policy: config.pendingReferencePolicy,
+    batchSize: config.pendingReferenceBatchSize,
+    leaseMs: config.pendingReferenceLeaseMs,
+  });
+}
+
+/**
  * The module each role mounts (ADR 0003). Every role gets health and metrics; only
  * `api` serves business routes, and each worker role mounts exactly one worker.
  */
@@ -42,7 +57,13 @@ const ROLE_MODULES: Record<Role, RoleModule> = {
   },
   consumer: { controllers: [], providers: [WageringRepository, WagerConsumerWorker] },
   outbox: { controllers: [], providers: [OutboxWorker] },
-  'pending-worker': { controllers: [], providers: [PendingReferenceWorker] },
+  'pending-worker': {
+    controllers: [],
+    providers: [
+      { provide: PendingReferenceReprocessor, useFactory: createPendingReferenceReprocessor, inject: [MikroORM, APP_CONFIG] },
+      PendingReferenceWorker,
+    ],
+  },
 };
 
 @Module({})

@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { DEFAULT_PENDING_REFERENCE_POLICY, type PendingReferencePolicy } from './domain/wagering/pending-reference';
 
 /** Process roles (ADR 0003). One codebase, the role is chosen by `ROLE`. */
 export const ROLES = ['api', 'consumer', 'outbox', 'pending-worker'] as const;
@@ -30,7 +31,13 @@ export interface AppConfig {
   logLevel: LogLevelName;
   /** Identifies this process in every log line. Defaults to a fresh id per boot. */
   instanceId: string;
-  /** Max wait, in ms, for the wallet row lock before the request fails as a transient 503. Default 5000 lives in loadConfig only. */
+  /** PENDING_REFERENCE retry limits: attempts, TTL, backoff base, factor and cap (README 7.1). */
+  pendingReferencePolicy: PendingReferencePolicy;
+  /** Rows the pending-worker leases and processes per sweep (PENDING_REFERENCE_BATCH_SIZE). */
+  pendingReferenceBatchSize: number;
+  /** How long a sweep's claim keeps its rows away from other instances (PENDING_REFERENCE_LEASE_MS). */
+  pendingReferenceLeaseMs: number;
+  /** Max wait, in ms, for the wallet row lock before the request fails as a transient 503. */
   wagerLockTimeoutMs: number;
 }
 
@@ -49,6 +56,13 @@ const SAFE_ID = /^[A-Za-z0-9._:-]{1,128}$/;
 const INTEGER = /^\d+$/;
 const HTTP_SCHEMES = ['http:', 'https:'];
 const POSTGRES_SCHEMES = ['postgres:', 'postgresql:'];
+/** Upper bounds that keep retry timestamps inside a sane range (7 days for times, 1000 lookups). */
+const MAX_RETRY_TIME_MS = 7 * 24 * 60 * 60 * 1000;
+const MAX_RETRY_ATTEMPTS = 1000;
+const MAX_BACKOFF_FACTOR = 10;
+const MAX_BATCH_SIZE = 1000;
+/** Default wait, in ms, for a wallet row lock (WAGER_LOCK_TIMEOUT_MS). */
+const DEFAULT_WAGER_LOCK_TIMEOUT_MS = 5000;
 
 const isRole = (value: string): value is Role => (ROLES as readonly string[]).includes(value);
 
@@ -117,10 +131,19 @@ export function loadConfig(env: Env = process.env): AppConfig {
     outboxPollMs: integer('OUTBOX_POLL_MS', 1000, 0),
     sqsDlqName: fifoName('SQS_DLQ_NAME', 'wager-transactions-dlq.fifo'),
     sqsMaxAttempts: integer('SQS_MAX_ATTEMPTS', 5, 1),
-    pendingReferencePollMs: integer('PENDING_REFERENCE_POLL_MS', 1000, 0),
+    pendingReferencePollMs: integer('PENDING_REFERENCE_POLL_MS', 500, 0),
+    pendingReferencePolicy: {
+      baseDelayMs: integer('PENDING_REFERENCE_BACKOFF_BASE_MS', DEFAULT_PENDING_REFERENCE_POLICY.baseDelayMs, 1, MAX_RETRY_TIME_MS),
+      factor: integer('PENDING_REFERENCE_BACKOFF_FACTOR', DEFAULT_PENDING_REFERENCE_POLICY.factor, 1, MAX_BACKOFF_FACTOR),
+      maxDelayMs: integer('PENDING_REFERENCE_BACKOFF_CAP_MS', DEFAULT_PENDING_REFERENCE_POLICY.maxDelayMs, 1, MAX_RETRY_TIME_MS),
+      maxAttempts: integer('PENDING_REFERENCE_MAX_ATTEMPTS', DEFAULT_PENDING_REFERENCE_POLICY.maxAttempts, 1, MAX_RETRY_ATTEMPTS),
+      ttlMs: integer('PENDING_REFERENCE_TTL_MS', DEFAULT_PENDING_REFERENCE_POLICY.ttlMs, 1, MAX_RETRY_TIME_MS),
+    },
     logLevel: logLevel ?? 'info',
     instanceId: rawInstanceId,
-    wagerLockTimeoutMs: integer('WAGER_LOCK_TIMEOUT_MS', 5000, 1),
+    pendingReferenceBatchSize: integer('PENDING_REFERENCE_BATCH_SIZE', 50, 1, MAX_BATCH_SIZE),
+    pendingReferenceLeaseMs: integer('PENDING_REFERENCE_LEASE_MS', 30_000, 1, MAX_RETRY_TIME_MS),
+    wagerLockTimeoutMs: integer('WAGER_LOCK_TIMEOUT_MS', DEFAULT_WAGER_LOCK_TIMEOUT_MS, 1),
   };
 
   if (problems.length > 0) throw new ConfigError(problems);
