@@ -80,6 +80,27 @@ describe('POST /wagering/transactions (BET)', () => {
     expect((await res.json()).failureCode).toBe('IDEMPOTENCY_CONFLICT');
   });
 
+  test('idempotency keys are scoped by provider: the same key under another provider does not collide', async () => {
+    const w = await newWallet('100.00');
+    const key = 'scope-' + randomUUID();
+    const a = betBody(w, '10.00');
+    const first = await submit(a, key);
+    expect(first.status).toBe(200);
+    const outA = await first.json();
+    // Same key and same externalTransactionId, but another provider: both are unique per provider.
+    const b = { ...betBody(w, '10.00', a.externalTransactionId), providerId: 'provider-b' };
+    const second = await submit(b, key);
+    expect(second.status).toBe(200);
+    const outB = await second.json();
+    expect(outB).toMatchObject({ status: 'PROCESSED', idempotentReplay: false });
+    expect(outB.transactionId).not.toBe(outA.transactionId);
+    expect(outB.balance.amount).toBe('80.00');
+    expect((await (await fetch(`${app.url}/wallets/${w.walletId}`)).json()).balance.amount).toBe('80.00');
+    // The same key under provider-a still replays provider-a's original result.
+    const replay = await submit(a, key);
+    expect(await replay.json()).toEqual({ ...outA, idempotentReplay: true });
+  });
+
   test('insufficient funds is REJECTED (422) with failureCode, no ledger, replayable', async () => {
     const w = await newWallet('5.00');
     const body = betBody(w, '10.00');
@@ -146,10 +167,13 @@ describe('POST /wagering/transactions (BET)', () => {
     await expect(orphan('REJECTED', 'WALLET_NOT_FOUND')).resolves.toBeDefined();
   });
 
-  test('idempotency key uniqueness is enforced by the database', async () => {
+  test('idempotency key uniqueness is enforced by the database, scoped per provider', async () => {
     const rows = await sql(
-      `select 1 from pg_indexes where tablename = 'wager_transactions' and indexname = 'wager_transactions_idempotency_key_uq'`,
+      `select indexdef from pg_indexes where tablename = 'wager_transactions'
+         and indexname = 'wager_transactions_provider_idempotency_key_uq'`,
     );
     expect(rows).toHaveLength(1);
+    expect(rows[0]?.indexdef).toMatch(/UNIQUE INDEX .* \(provider_id, idempotency_key\)/);
+    expect(await sql(`select 1 from pg_indexes where indexname = 'wager_transactions_idempotency_key_uq'`)).toHaveLength(0);
   });
 });
