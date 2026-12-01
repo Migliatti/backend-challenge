@@ -55,6 +55,15 @@ export function exec(em: EntityManager, q: string, p: unknown[]): Promise<Record
   return em.getConnection().execute(q, p, 'all', em.getTransactionContext());
 }
 
+/**
+ * Bounds how long this transaction waits for a row or index lock. An expired wait raises
+ * lock_not_available (55P03), which infra-error.ts classifies as transient (503), instead of hanging.
+ * SET LOCAL applies to the current transaction only.
+ */
+export async function setLockTimeout(run: Run, ms: number): Promise<void> {
+  await run(`set local lock_timeout = '${Math.trunc(ms)}ms'`, []);
+}
+
 export function rehydrateWallet(w: WalletRow): Wallet {
   const currency = String(w.currency).trim();
   return Wallet.rehydrate({

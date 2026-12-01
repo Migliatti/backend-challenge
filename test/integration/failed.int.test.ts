@@ -64,6 +64,41 @@ describe('FAILED (permanent infrastructure error)', () => {
     expect(again).toMatchObject({ status: 'FAILED', failureCode: FailureCode.InternalError, idempotentReplay: true });
   });
 
+  test('over HTTP: a permanent error answers 500 FAILED, and the same key replays 500', async () => {
+    // A trigger that raises a non-transient SQLSTATE (P0001) for one wallet's ledger writes only.
+    const w = await createTestWallet(app);
+    const fn = `t24_break_${w.walletId.replace(/-/g, '')}`;
+    await sql(`create or replace function ${fn}() returns trigger language plpgsql as $$
+      begin
+        if new.wallet_id::text = '${w.walletId}' then raise exception 'simulated permanent failure'; end if;
+        return new;
+      end $$`);
+    await sql(`create trigger ${fn} before insert on wallet_ledger_entries for each row execute function ${fn}()`);
+    try {
+      const ext = randomUUID();
+      const submit = () =>
+        fetch(`${app.url}/wagering/transactions`, {
+          method: 'POST', headers: { 'content-type': 'application/json', 'idempotency-key': `provider-a:${ext}` },
+          body: JSON.stringify({
+            providerId: 'provider-a', externalTransactionId: ext, playerId: w.playerId, walletId: w.walletId,
+            roundId: 'r', gameId: 'g', kind: 'BET', money: { amount: '10.00', currency: 'BRL' },
+          }),
+        });
+      const res = await submit();
+      expect(res.status).toBe(500);
+      expect(await res.json()).toMatchObject({ status: 'FAILED', failureCode: 'INTERNAL_ERROR', idempotentReplay: false });
+
+      const replay = await submit();
+      expect(replay.status).toBe(500);
+      expect(await replay.json()).toMatchObject({ status: 'FAILED', failureCode: 'INTERNAL_ERROR', idempotentReplay: true });
+      const [wallet] = await sql('select balance_cents from wallets where id = ?', [w.walletId]);
+      expect(String(wallet!.balance_cents)).toBe('10000'); // no balance effect from the failed BET
+    } finally {
+      await sql(`drop trigger if exists ${fn} on wallet_ledger_entries`);
+      await sql(`drop function if exists ${fn}()`);
+    }
+  });
+
   test('transient and domain errors are not recorded as FAILED', async () => {
     const w = await createTestWallet(app);
     for (const err of [

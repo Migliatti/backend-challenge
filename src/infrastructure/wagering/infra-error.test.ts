@@ -18,6 +18,14 @@ describe('classifyInfraError', () => {
 
   test('other database errors are permanent internal errors', () => {
     expect(classifyInfraError({ code: '23505' }).code).toBe(FailureCode.InternalError);
+    expect(classifyInfraError({ code: '42P01' }).code).toBe(FailureCode.InternalError); // undefined_table
+    expect(classifyInfraError({ code: '22P02' }).code).toBe(FailureCode.InternalError); // invalid_text_representation
     expect(classifyInfraError(new Error('bad sql')).code).toBe(FailureCode.InternalError);
+  });
+
+  test('lock timeout (55P03) and serialization failure (40001) are transient with their explicit codes', () => {
+    expect(classifyInfraError({ code: '55P03' }).code).toBe(FailureCode.TransientFailure);
+    expect(classifyInfraError({ code: '40001' }).code).toBe(FailureCode.TransientFailure);
+    expect(classifyInfraError({ code: '08003' }).code).toBe(FailureCode.TransientFailure); // connection does not exist
   });
 });

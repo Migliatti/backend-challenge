@@ -5,6 +5,7 @@ import { MikroORM } from '@mikro-orm/postgresql';
 import { SQSClient } from '@aws-sdk/client-sqs';
 import { ormConfig } from '../../src/infrastructure/database/mikro-orm.config';
 import { OutboxPublisher, SqsEventSink } from '../../src/infrastructure/outbox/outbox.publisher';
+import { ormConfig } from '../../src/infrastructure/database/mikro-orm.config';
 import { createTestWallet, startApp, testConfig, type RunningApp, assertLedgerInvariant } from '../harness';
 
 /**
@@ -63,10 +64,21 @@ describe('temporary infrastructure unavailability', () => {
     try {
       const res = await submit();
       expect(res.status).toBe(503);
+      expect(res.headers.get('retry-after')).toMatch(/^\d+$/);
       expect(await res.json()).toMatchObject({ failureCode: 'TRANSIENT_FAILURE' });
       expect(await ready()).toBe(503);
     } finally {
       start('postgres');
+    }
+
+    // Ticket #24: the 503 persisted nothing for this key.
+    const check = await MikroORM.init({ ...ormConfig(config.databaseUrl), connect: true });
+    try {
+      expect(await check.em.getConnection().execute(
+        'select 1 from wager_transactions where idempotency_key = ?', [key],
+      )).toHaveLength(0);
+    } finally {
+      await check.close(true);
     }
 
     const ok = await eventually(async () => {

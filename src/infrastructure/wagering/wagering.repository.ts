@@ -1,5 +1,7 @@
-import { Injectable } from '@nestjs/common';
+import { Inject, Injectable, Optional } from '@nestjs/common';
 import { MikroORM } from '@mikro-orm/postgresql';
+import type { AppConfig } from '../../config';
+import { APP_CONFIG } from '../../tokens';
 import type { Money } from '../../domain/money/money';
 import { WagerTransaction, WagerTransactionStatus } from '../../domain/wallet/wager-transaction';
 import { applyTransaction } from '../../domain/wagering/apply-transaction';
@@ -9,8 +11,12 @@ import { enqueueOutbox } from '../outbox/outbox.publisher';
 import { schedulePendingReference } from './pending-reference.repository';
 import { classifyInfraError } from './infra-error';
 import {
-  exec, fromCents, loadReference, lockWallet, persistOutcome, toCents, type Run, type WagerTransactionRow,
+  exec, fromCents, loadReference, lockWallet, persistOutcome, setLockTimeout, toCents, type Run,
+  type WagerTransactionRow,
 } from './wager-persistence';
+
+/** Default wait for the wallet row lock (ticket #24); overridden by WAGER_LOCK_TIMEOUT_MS. */
+export const DEFAULT_LOCK_TIMEOUT_MS = 5000;
 
 export interface SubmissionResult {
   transactionId: string;
@@ -38,7 +44,14 @@ export interface InboxReceipt {
  */
 @Injectable()
 export class WageringRepository {
-  constructor(private readonly orm: MikroORM) {}
+  private readonly lockTimeoutMs: number;
+
+  constructor(
+    private readonly orm: MikroORM,
+    @Optional() @Inject(APP_CONFIG) config?: Pick<AppConfig, 'wagerLockTimeoutMs'>,
+  ) {
+    this.lockTimeoutMs = config?.wagerLockTimeoutMs ?? DEFAULT_LOCK_TIMEOUT_MS;
+  }
 
   async submitTransaction(tx: WagerTransaction, now: Date, inbox?: InboxReceipt): Promise<SubmissionResult> {
     let fresh: SubmissionResult | undefined;
@@ -59,6 +72,7 @@ export class WageringRepository {
   private process(tx: WagerTransaction, now: Date, inbox?: InboxReceipt): Promise<SubmissionResult | undefined> {
     return this.orm.em.fork().transactional(async (em) => {
       const run: Run = (q, p) => exec(em, q, p);
+      await setLockTimeout(run, this.lockTimeoutMs);
       const wallet = await lockWallet(run, tx.walletId);
       // Unknown wallet: born REJECTED so the row can satisfy the schema rule that only
       // WALLET_NOT_FOUND rejections may reference a missing wallet. No lock, balance or ledger involved.
@@ -115,6 +129,7 @@ export class WageringRepository {
   private recordFailed(tx: WagerTransaction, now: Date, inbox?: InboxReceipt): Promise<SubmissionResult | undefined> {
     return this.orm.em.fork().transactional(async (em) => {
       const run: Run = (q, p) => exec(em, q, p);
+      await setLockTimeout(run, this.lockTimeoutMs);
       const [w] = await run('select balance_cents, currency from wallets where id = ?', [tx.walletId]);
       if (!w) return undefined;
       const failed = WagerTransaction.rehydrate({ ...stateOf(tx), status: WagerTransactionStatus.Pending });
