@@ -85,13 +85,14 @@ describe('applyBet', () => {
     expect(t1.failureCode).toBe(FailureCode.CurrencyMismatch);
     const t2 = bet('1.00', { playerId: 'other' });
     applyBet(wallet('10.00'), t2, { at });
-    expect(t2.failureCode).toBe(FailureCode.PlayerWalletMismatch);
+    expect(t2.failureCode).toBe(FailureCode.WalletNotFound);
   });
 });
 
 describe('failure code status map', () => {
   test('distinguishes each outcome class', () => {
-    expect(httpStatusForFailure(FailureCode.InvalidPayload)).toBe(400);
+    expect(String(FailureCode.ValidationError)).toBe('VALIDATION_ERROR');
+    expect(httpStatusForFailure(FailureCode.ValidationError)).toBe(400);
     expect(httpStatusForFailure(FailureCode.WalletNotFound)).toBe(404);
     expect(httpStatusForFailure(FailureCode.IdempotencyConflict)).toBe(409);
     expect(httpStatusForFailure(FailureCode.InsufficientFunds)).toBe(422);

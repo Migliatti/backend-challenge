@@ -80,7 +80,7 @@ function view(r: SubmissionResult) {
   return {
     transactionId: r.transactionId,
     status: r.status,
-    balance: r.balance.toJSON(),
+    balance: r.balance?.toJSON() ?? null,
     ...(r.failureCode ? { failureCode: r.failureCode } : {}),
     idempotentReplay: r.idempotentReplay,
   };
@@ -94,9 +94,9 @@ function toHttp(err: unknown): HttpException {
 export { classifyInfraError };
 
 export function parseTransaction(key: string | undefined, body: unknown): WagerTransaction {
-  const invalid = (msg: string) => new WageringError(FailureCode.InvalidPayload, msg);
+  const invalid = (msg: string) => new WageringError(FailureCode.ValidationError, msg);
   if (typeof key !== 'string' || key.trim() === '' || key.length > 255)
-    throw new WageringError(FailureCode.MissingIdempotencyKey, 'Idempotency-Key header is required');
+    throw new WageringError(FailureCode.ValidationError, 'Idempotency-Key header is required');
   const b = (body ?? {}) as Record<string, unknown>;
   const str = (f: string) => {
     const v = b[f];
@@ -105,7 +105,7 @@ export function parseTransaction(key: string | undefined, body: unknown): WagerT
   };
   const kind = str('kind');
   if (kind === WagerTransactionKind.Opening)
-    throw new WageringError(FailureCode.KindNotSubmittable, 'OPENING is internal and cannot be submitted');
+    throw new WageringError(FailureCode.ValidationError, 'OPENING is internal and cannot be submitted');
   if (!SUPPORTED_KINDS.has(kind)) throw invalid(`Unsupported kind: ${kind}`);
   const playerId = str('playerId');
   const walletId = str('walletId');

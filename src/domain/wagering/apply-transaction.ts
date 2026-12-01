@@ -56,7 +56,7 @@ export function applyLoss(wallet: Wallet, tx: WagerTransaction, opts: Opts): { e
 }
 
 function ownershipViolation(wallet: Wallet, tx: WagerTransaction): FailureCode | undefined {
-  if (tx.playerId !== wallet.playerId) return FailureCode.PlayerWalletMismatch;
+  if (tx.playerId !== wallet.playerId) return FailureCode.WalletNotFound;
   if (tx.money.currency !== wallet.currency) return FailureCode.CurrencyMismatch;
   return undefined;
 }

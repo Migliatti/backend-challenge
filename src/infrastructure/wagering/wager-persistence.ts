@@ -109,14 +109,16 @@ export async function loadReference(
  * transaction status/result (clearing next_attempt_at), the ledger entry if any,
  * and the wallet with optimistic version check on top of the row lock.
  */
-export async function persistOutcome(run: Run, tx: WagerTransaction, wallet: Wallet, entry?: WalletLedgerEntry) {
+export async function persistOutcome(run: Run, tx: WagerTransaction, wallet: Wallet | undefined, entry?: WalletLedgerEntry) {
+  // WALLET_NOT_FOUND stores no balance (it would disclose a wallet the caller does not own).
+  const balance = wallet && tx.failureCode !== FailureCode.WalletNotFound ? toCents(wallet.balance) : null;
   await run(
     `update wager_transactions set status = ?, failure_code = ?, processed_at = ?, result_balance_cents = ?,
        reference_transaction_id = ?, next_attempt_at = null where id = ?`,
-    [tx.status, tx.failureCode ?? null, tx.processedAt ?? null, toCents(wallet.balance),
+    [tx.status, tx.failureCode ?? null, tx.processedAt ?? null, balance,
       tx.referenceTransactionId ?? null, tx.id],
   );
-  if (!entry) return;
+  if (!wallet || !entry) return;
   await run(
     `insert into wallet_ledger_entries (id, wallet_id, transaction_id, direction, amount_cents, currency,
        balance_before_cents, balance_after_cents, created_at)

@@ -32,7 +32,7 @@ describe('applyTransaction WIN', () => {
     expect([t.failureCode, w.version]).toEqual([FailureCode.CurrencyMismatch, 3]);
     const t2 = tx(WagerTransactionKind.Win, brl('1.00'), 'other');
     applyTransaction(w, t2, { at });
-    expect(t2.failureCode).toBe(FailureCode.PlayerWalletMismatch);
+    expect(t2.failureCode).toBe(FailureCode.WalletNotFound);
   });
 });
 

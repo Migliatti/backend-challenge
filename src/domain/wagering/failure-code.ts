@@ -6,19 +6,18 @@
  * decide whether to resend without parsing messages):
  *   - PROCESSED             200  applied
  *   - PENDING               202  accepted, not applied yet; poll / resend later
- *   - INVALID_PAYLOAD       400  fix the payload; never persisted
- *   - NOT_FOUND             404  referenced resource (wallet, transaction) does not exist; never persisted
+ *   - VALIDATION_ERROR      400  fix the request (key, payload, kind); never persisted
+ *   - NOT_FOUND             404  GET for a wallet or transaction that does not exist; never persisted (POST unknown wallet is REJECTED 422)
  *   - IDEMPOTENCY_CONFLICT  409  same key, different payload; do not resend
  *   - BUSINESS_REJECTION    422  persisted as REJECTED; terminal, replays return the same
  *   - PERMANENT_FAILURE     500  persisted as FAILED; terminal
  *   - TRANSIENT_FAILURE     503  infrastructure hiccup; safe to resend with the same key
  */
 export enum FailureCode {
-  // INVALID_PAYLOAD
-  InvalidPayload = 'INVALID_PAYLOAD',
-  MissingIdempotencyKey = 'MISSING_IDEMPOTENCY_KEY',
-  KindNotSubmittable = 'KIND_NOT_SUBMITTABLE',
+  // VALIDATION_ERROR: missing or empty Idempotency-Key, invalid payload, kind OPENING, bad cursor
+  ValidationError = 'VALIDATION_ERROR',
   // NOT_FOUND
+  /** Unknown wallet, or playerId that does not own it. Persisted as REJECTED (422) on POST, so the two cases are indistinguishable; GET returns 404. */
   WalletNotFound = 'WALLET_NOT_FOUND',
   TransactionNotFound = 'TRANSACTION_NOT_FOUND',
   // IDEMPOTENCY_CONFLICT
@@ -26,7 +25,6 @@ export enum FailureCode {
   // BUSINESS_REJECTION (persisted on the transaction)
   InsufficientFunds = 'INSUFFICIENT_FUNDS',
   CurrencyMismatch = 'CURRENCY_MISMATCH',
-  PlayerWalletMismatch = 'PLAYER_WALLET_MISMATCH',
   /** REFUND/ROLLBACK reference differs in provider, player, wallet or round. */
   ReferenceMismatch = 'REFERENCE_MISMATCH',
   /** REFUND must reference a BET; ROLLBACK a BET, WIN or REFUND. */
@@ -70,15 +68,12 @@ export const HTTP_STATUS_BY_OUTCOME: Readonly<Record<OutcomeClass, number>> = Ob
 });
 
 export const OUTCOME_BY_FAILURE_CODE: Readonly<Record<FailureCode, OutcomeClass>> = Object.freeze({
-  [FailureCode.InvalidPayload]: OutcomeClass.InvalidPayload,
-  [FailureCode.MissingIdempotencyKey]: OutcomeClass.InvalidPayload,
-  [FailureCode.KindNotSubmittable]: OutcomeClass.InvalidPayload,
+  [FailureCode.ValidationError]: OutcomeClass.InvalidPayload,
   [FailureCode.WalletNotFound]: OutcomeClass.NotFound,
   [FailureCode.TransactionNotFound]: OutcomeClass.NotFound,
   [FailureCode.IdempotencyConflict]: OutcomeClass.IdempotencyConflict,
   [FailureCode.InsufficientFunds]: OutcomeClass.BusinessRejection,
   [FailureCode.CurrencyMismatch]: OutcomeClass.BusinessRejection,
-  [FailureCode.PlayerWalletMismatch]: OutcomeClass.BusinessRejection,
   [FailureCode.ReferenceMismatch]: OutcomeClass.BusinessRejection,
   [FailureCode.InvalidReferenceKind]: OutcomeClass.BusinessRejection,
   [FailureCode.ReferenceNotProcessed]: OutcomeClass.BusinessRejection,

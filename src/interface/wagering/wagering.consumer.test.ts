@@ -27,8 +27,8 @@ describe('parseEnvelope (README section 10)', () => {
     [{ occurredAt: '2026-13-45T99:00:00Z' }],
     [{ occurredAt: 123 }],
     [{ messageId: '' }],
-  ])('rejects %p as INVALID_PAYLOAD', (over) => {
-    expect(codeOf(() => parseEnvelope(env(over)))).toBe(FailureCode.InvalidPayload);
+  ])('rejects %p as VALIDATION_ERROR', (over) => {
+    expect(codeOf(() => parseEnvelope(env(over)))).toBe(FailureCode.ValidationError);
   });
   test('malformed JSON throws SyntaxError', () => {
     expect(() => parseEnvelope('{nope')).toThrow(SyntaxError);
@@ -38,7 +38,7 @@ describe('parseEnvelope (README section 10)', () => {
 describe('dispositionFor', () => {
   test('malformed JSON and invalid payload are permanent (DLQ)', () => {
     expect(dispositionFor(new SyntaxError('x'))).toBe('dlq');
-    expect(dispositionFor(new WageringError(FailureCode.InvalidPayload, 'x'))).toBe('dlq');
+    expect(dispositionFor(new WageringError(FailureCode.ValidationError, 'x'))).toBe('dlq');
   });
   test('unclassified errors are transient (retry)', () => {
     expect(dispositionFor(new Error('boom'))).toBe('retry');

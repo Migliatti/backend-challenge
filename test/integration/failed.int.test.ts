@@ -49,7 +49,7 @@ describe('FAILED (permanent infrastructure error)', () => {
     const tx = bet(w);
     const r = await new BrokenRepository(orm, new Error('invariant broken')).submitTransaction(tx, new Date());
     expect(r).toMatchObject({ status: 'FAILED', failureCode: FailureCode.InternalError, idempotentReplay: false });
-    expect(r.balance.toString()).toBe('100.00');
+    expect(r.balance?.toString()).toBe('100.00');
     expect(HTTP_STATUS_BY_TX_STATUS[WagerTransactionStatus.Failed]).toBe(500);
 
     const [row] = await sql('select status, failure_code, processed_at from wager_transactions where id = ?', [tx.id]);
