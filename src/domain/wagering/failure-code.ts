@@ -7,7 +7,7 @@
  *   - PROCESSED             200  applied
  *   - PENDING               202  accepted, not applied yet; poll / resend later
  *   - INVALID_PAYLOAD       400  fix the payload; never persisted
- *   - NOT_FOUND             404  referenced resource (wallet) does not exist; never persisted
+ *   - NOT_FOUND             404  referenced resource (wallet, transaction) does not exist; never persisted
  *   - IDEMPOTENCY_CONFLICT  409  same key, different payload; do not resend
  *   - BUSINESS_REJECTION    422  persisted as REJECTED; terminal, replays return the same
  *   - PERMANENT_FAILURE     500  persisted as FAILED; terminal
@@ -20,6 +20,7 @@ export enum FailureCode {
   KindNotSubmittable = 'KIND_NOT_SUBMITTABLE',
   // NOT_FOUND
   WalletNotFound = 'WALLET_NOT_FOUND',
+  TransactionNotFound = 'TRANSACTION_NOT_FOUND',
   // IDEMPOTENCY_CONFLICT
   IdempotencyConflict = 'IDEMPOTENCY_CONFLICT',
   // BUSINESS_REJECTION (persisted on the transaction)
@@ -59,6 +60,7 @@ export const OUTCOME_BY_FAILURE_CODE: Readonly<Record<FailureCode, OutcomeClass>
   [FailureCode.MissingIdempotencyKey]: OutcomeClass.InvalidPayload,
   [FailureCode.KindNotSubmittable]: OutcomeClass.InvalidPayload,
   [FailureCode.WalletNotFound]: OutcomeClass.NotFound,
+  [FailureCode.TransactionNotFound]: OutcomeClass.NotFound,
   [FailureCode.IdempotencyConflict]: OutcomeClass.IdempotencyConflict,
   [FailureCode.InsufficientFunds]: OutcomeClass.BusinessRejection,
   [FailureCode.CurrencyMismatch]: OutcomeClass.BusinessRejection,
