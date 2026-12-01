@@ -4,8 +4,8 @@
 
 **Blocked by:** 04
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Cursor estável sob inserções concorrentes; `limit` com teto
-- [ ] Índices adequados para as consultas
-- [ ] 404 consistente com o mapa de status
+- [x] Cursor estável sob inserções concorrentes; `limit` com teto
+- [x] Índices adequados para as consultas
+- [x] 404 consistente com o mapa de status
