@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { Registry } from 'prom-client';
-import { Metrics, registry } from './metrics';
+import { Metrics, registerDefaultMetrics, registry } from './metrics';
 
 describe('Metrics exposes its instruments in Prometheus text format', () => {
   test('counters keep their labels and accumulate', async () => {
@@ -36,5 +36,19 @@ describe('Metrics exposes its instruments in Prometheus text format', () => {
     const text = await registry.metrics();
     expect(text).toContain('# TYPE process_cpu_user_seconds_total counter');
     expect(text).toContain('# TYPE process_resident_memory_bytes gauge');
+  });
+
+  test('default process metrics register once per registry, so a second app in the same process does not throw', async () => {
+    const r = new Registry();
+    registerDefaultMetrics(r);
+    expect(() => registerDefaultMetrics(r)).not.toThrow();
+    const text = await r.metrics();
+    expect(text.match(/^# TYPE process_cpu_user_seconds_total /gm)).toHaveLength(1);
+  });
+
+  test('default process metrics are registered on a registry that does not hold them yet', async () => {
+    const r = new Registry();
+    registerDefaultMetrics(r);
+    expect(await r.metrics()).toContain('# TYPE process_resident_memory_bytes gauge');
   });
 });

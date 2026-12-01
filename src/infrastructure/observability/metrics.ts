@@ -7,9 +7,22 @@ import { collectDefaultMetrics, Counter, Gauge, Registry, Summary } from 'prom-c
  * Never used for correctness — only diagnostics.
  */
 
+const withDefaultMetrics = new WeakSet<Registry>();
+
+/**
+ * Adds the process metrics (CPU, memory, event loop...) to `target`. Idempotent per registry:
+ * prom-client rejects a second registration of the same metric names, so two apps sharing a
+ * registry in one process must not both register them.
+ */
+export function registerDefaultMetrics(target: Registry): void {
+  if (withDefaultMetrics.has(target)) return;
+  collectDefaultMetrics({ register: target });
+  withDefaultMetrics.add(target);
+}
+
 /** This process's registry: not the prom-client global one, so it is owned by the app. */
 export const registry = new Registry();
-collectDefaultMetrics({ register: registry });
+registerDefaultMetrics(registry);
 
 export class Metrics {
   private readonly counters = new Map<string, Counter<string>>();
