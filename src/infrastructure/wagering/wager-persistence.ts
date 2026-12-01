@@ -45,6 +45,7 @@ export interface WagerTransactionRow {
   reference_attempts: number;
   next_reference_attempt_at: string | Date | null;
   pending_reference_since: string | Date | null;
+  pending_reference_lease_token: string | null;
   created_at: string | Date;
 }
 

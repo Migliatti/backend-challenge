@@ -5,8 +5,13 @@ import { APP_CONFIG } from '../../tokens';
 import { PendingReferenceReprocessor } from '../../application/wagering/pending-reference.reprocessor';
 import { PendingReferenceRepository } from '../../infrastructure/wagering/pending-reference.repository';
 import { DEFAULT_PENDING_REFERENCE_POLICY } from '../../domain/wagering/pending-reference';
+import { DEFAULT_WAGER_LOCK_TIMEOUT_MS } from '../../config';
+import { log } from '../../infrastructure/observability/logger';
 
-/** Scheduler: runs the PendingReferenceReprocessor every `pendingReferencePollMs` (0 disables). */
+/**
+ * Scheduler: runs the PendingReferenceReprocessor every `pendingReferencePollMs` (0 disables), leasing
+ * `pendingReferenceBatchSize` rows per sweep. A sweep that fails permanently is logged, not dropped silently.
+ */
 @Injectable()
 export class PendingReferenceWorker implements OnApplicationBootstrap, OnApplicationShutdown {
   private timer?: ReturnType<typeof setTimeout>;
@@ -16,7 +21,8 @@ export class PendingReferenceWorker implements OnApplicationBootstrap, OnApplica
 
   constructor(orm: MikroORM, @Optional() @Inject(APP_CONFIG) private readonly config: AppConfig) {
     const policy = config?.pendingReferencePolicy ?? DEFAULT_PENDING_REFERENCE_POLICY;
-    this.reprocessor = new PendingReferenceReprocessor(new PendingReferenceRepository(orm, policy), policy);
+    const repository = new PendingReferenceRepository(orm, policy, config?.wagerLockTimeoutMs ?? DEFAULT_WAGER_LOCK_TIMEOUT_MS);
+    this.reprocessor = new PendingReferenceReprocessor(repository, policy, config?.pendingReferenceBatchSize);
   }
 
   onApplicationBootstrap(): void {
@@ -32,7 +38,10 @@ export class PendingReferenceWorker implements OnApplicationBootstrap, OnApplica
   private schedule(): void {
     if (this.stopped) return;
     this.timer = setTimeout(() => {
-      this.running = this.reprocessor.runOnce().catch(() => undefined).finally(() => this.schedule());
+      this.running = this.reprocessor.runOnce().catch((error: unknown) => {
+        // Only the error's code is logged: its message may echo database values.
+        log('error', 'pending_reference.sweep_failed', { error: (error as { code?: string })?.code ?? 'Error' });
+      }).finally(() => this.schedule());
     }, this.config.pendingReferencePollMs);
   }
 }

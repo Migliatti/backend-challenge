@@ -804,6 +804,7 @@ Lidas em `src/config.ts`; os padrões servem ao desenvolvimento local.
 | `READY_TIMEOUT_MS` | `3000` | Orçamento de cada checagem de dependência em `GET /health/ready`. |
 | `OUTBOX_POLL_MS` | `1000` | Intervalo de publicação do outbox (papel `outbox`). |
 | `PENDING_REFERENCE_POLL_MS` | `500` | Intervalo da varredura de `PENDING_REFERENCE` (papel `pending-worker`; `0` desliga). |
+| `PENDING_REFERENCE_BATCH_SIZE` | `50` | Linhas arrendadas e processadas por varredura do `pending-worker`. Inteiro de 1 a 1000. |
 | `PENDING_REFERENCE_MAX_ATTEMPTS` | `10` | Consultas da referência, feitas pelo worker, que não a encontram antes de `REJECTED` com `REFERENCE_NOT_FOUND`. Inteiro de 1 a 1000. |
 | `PENDING_REFERENCE_TTL_MS` | `900000` | TTL (15 min) contado desde que a transação ficou `PENDING_REFERENCE`; o que vier primeiro com o limite de tentativas expira a transação. |
 | `PENDING_REFERENCE_BACKOFF_BASE_MS` | `1000` | Atraso da primeira consulta após a submissão; cada atraso seguinte é multiplicado pelo fator. |

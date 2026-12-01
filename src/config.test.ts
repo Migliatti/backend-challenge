@@ -47,6 +47,22 @@ describe('loadConfig PENDING_REFERENCE retry policy', () => {
   });
 });
 
+describe('loadConfig PENDING_REFERENCE batch size', () => {
+  test('defaults to 50 rows per sweep', () => {
+    expect(loadConfig({}).pendingReferenceBatchSize).toBe(50);
+  });
+
+  test('reads PENDING_REFERENCE_BATCH_SIZE', () => {
+    expect(loadConfig({ PENDING_REFERENCE_BATCH_SIZE: '7' }).pendingReferenceBatchSize).toBe(7);
+  });
+
+  test('rejects a batch size that is not a positive integer, and names the variable', () => {
+    for (const raw of ['0', 'abc', '1.5', '-3', '1001']) {
+      expect(() => loadConfig({ PENDING_REFERENCE_BATCH_SIZE: raw })).toThrow('PENDING_REFERENCE_BATCH_SIZE');
+    }
+  });
+});
+
 describe('loadConfig validation', () => {
   test('accepts each of the four roles', () => {
     expect([...ROLES]).toEqual(['api', 'consumer', 'outbox', 'pending-worker']);

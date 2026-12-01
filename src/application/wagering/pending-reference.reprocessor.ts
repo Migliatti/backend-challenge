@@ -31,22 +31,33 @@ export interface ClaimedReference {
   complete(entry: WalletLedgerEntry | undefined, events: IntegrationEvent<unknown>[]): Promise<void>;
 }
 
+/** A row leased by one claim. The token identifies that claim: only the holder of the latest token may act on the row. */
+export interface PendingReferenceCandidate {
+  readonly id: string;
+  readonly walletId: string;
+  readonly leaseToken: string;
+}
+
 /** Persistence port of the reprocessor: the adapter owns SQL, leases, row locks and the outbox. */
 export interface PendingReferenceStore {
   /**
    * Short transaction: leases up to `limit` PENDING_REFERENCE rows due at `now`, oldest attempt first,
-   * by moving their next attempt to `leaseUntil`. Rows another instance holds are skipped.
+   * by moving their next attempt to `leaseUntil` and stamping a fresh lease token. Rows another instance
+   * holds are skipped.
    */
-  claimDue(now: Date, leaseUntil: Date, limit: number): Promise<{ id: string; walletId: string }[]>;
+  claimDue(now: Date, leaseUntil: Date, limit: number): Promise<PendingReferenceCandidate[]>;
   /**
    * Runs `handle` in one database transaction under the wallet's row lock, only if the transaction is
-   * still PENDING_REFERENCE (re-read FOR UPDATE). Otherwise it returns without calling `handle`.
+   * still PENDING_REFERENCE and `candidate.leaseToken` is still the row's latest token (re-read FOR UPDATE).
+   * Otherwise it returns without calling `handle`: the row was resolved or re-claimed by another instance.
    */
   withClaimedReference(
-    candidate: { id: string; walletId: string },
+    candidate: PendingReferenceCandidate,
     now: Date,
     handle: (claimed: ClaimedReference) => Promise<void>,
   ): Promise<void>;
+  /** Whether a failure leaves the row as it was (lock timeout, lost connection...): such a row is retried later, with no attempt consumed. */
+  isTransient(error: unknown): boolean;
 }
 
 /**
@@ -62,14 +73,27 @@ export class PendingReferenceReprocessor {
     private readonly batchSize = 50,
   ) {}
 
-  /** Claims up to `batchSize` due rows and processes them; returns how many were claimed. */
+  /**
+   * Claims up to `batchSize` due rows and processes them; returns how many were claimed. A row that fails
+   * transiently is rolled back alone and left leased: it is retried when the lease runs out, with no attempt
+   * consumed, and the rest of the batch still runs. A permanent failure is raised once the batch is done.
+   */
   async runOnce(now: Date = new Date()): Promise<number> {
     const claimed = await this.store.claimDue(now, new Date(now.getTime() + PENDING_REFERENCE_LEASE_MS), this.batchSize);
-    for (const candidate of claimed) await this.reprocess(candidate, now);
+    let permanent: { error: unknown } | undefined;
+    for (const candidate of claimed) {
+      try {
+        await this.reprocess(candidate, now);
+      } catch (error) {
+        if (!this.store.isTransient(error)) permanent ??= { error };
+      }
+    }
+    if (permanent) throw permanent.error;
     return claimed.length;
   }
 
-  private reprocess(candidate: { id: string; walletId: string }, now: Date): Promise<void> {
+  /** Handles one leased row under its wallet lock; a no-op when the lease is no longer the row's latest. */
+  reprocess(candidate: PendingReferenceCandidate, now: Date): Promise<void> {
     return this.store.withClaimedReference(candidate, now, async (claimed) => {
       const { wallet, transaction: tx, reversal } = claimed;
       const eventContext = { correlationId: tx.idempotencyKey, at: now };
