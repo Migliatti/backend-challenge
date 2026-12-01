@@ -785,6 +785,28 @@ Sem containers, os testes de integração falham logo com uma mensagem pedindo `
 
 Configuração inválida (`ROLE` desconhecido, `DATABASE_URL` que não é postgres, porta ou nome de fila FIFO malformados) faz o processo sair com código não-zero no boot, listando todos os problemas.
 
+### Configuração (variáveis de ambiente)
+
+Lidas em `src/config.ts`; os padrões servem ao desenvolvimento local.
+
+| Variável | Padrão | Papel |
+|---|---|---|
+| `ROLE` | `api` | Papel do processo: `api`, `consumer`, `outbox` ou `pending-worker`. É o único seletor de módulo: não há interruptor separado para consumir SQS. |
+| `PORT` | `3000` | Porta pública; só o papel `api` a liga. |
+| `OPS_PORT` | `3001` | Porta de health e métricas dos papéis de worker. |
+| `DATABASE_URL` | `postgres://app:app@localhost:$POSTGRES_PORT/wagering` | `postgres://` ou `postgresql://`. Erros não ecoam a URL (ela pode carregar credenciais). |
+| `AWS_REGION` | `us-east-1` | Região do SQS. |
+| `SQS_ENDPOINT` | `http://localhost:$LOCALSTACK_PORT` | `http://` ou `https://`; LocalStack em desenvolvimento. |
+| `SQS_QUEUE_NAME` | `wager-transactions.fifo` | Nome da fila FIFO de transações (consumida pelo papel `consumer`). |
+| `SQS_DLQ_NAME` | `wager-transactions-dlq.fifo` | Nome da DLQ FIFO da fila de transações. |
+| `SQS_EVENTS_QUEUE_NAME` | `wallet-events.fifo` | Nome da fila FIFO de eventos de wallet. |
+| `SQS_MAX_ATTEMPTS` | `5` | Tentativas de uma mensagem com falha transitória ou não classificada antes de ir para a DLQ. |
+| `READY_TIMEOUT_MS` | `3000` | Orçamento de cada checagem de dependência em `GET /health/ready`. |
+| `OUTBOX_POLL_MS` | `1000` | Intervalo de publicação do outbox (papel `outbox`). |
+| `PENDING_REFERENCE_POLL_MS` | `1000` | Intervalo do reprocessamento de `PENDING_REFERENCE` (papel `pending-worker`; `0` desliga). |
+
+**Filas por nome, não por URL.** As variáveis `SQS_*_NAME` recebem nomes de fila, validados como FIFO (`*.fifo`). A URL de cada fila não é configurada: o processo a resolve a partir do nome com `GetQueueUrl` sobre o `SQS_ENDPOINT`, na hora do uso (consumidor, publicação do outbox e a checagem da fila principal em `/health/ready`). Assim o mesmo ambiente sobe com LocalStack ou SQS real trocando só o endpoint, e a URL nunca fica desatualizada em relação ao nome. Trade-off: cada uso resolve a URL de novo (uma chamada extra ao SQS por operação; em `/health/ready`, dentro do `READY_TIMEOUT_MS`).
+
 ### Papéis (`ROLE`)
 
 Um único código; o papel escolhido por `ROLE` define qual módulo sobe (ADR 0003). Todo papel expõe `GET /health/live`, `GET /health/ready` e `GET /metrics`.
