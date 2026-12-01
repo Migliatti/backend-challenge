@@ -1,7 +1,6 @@
 import type { WagerTransaction } from '../../domain/wallet/wager-transaction';
 import type { Wallet } from '../../domain/wallet/wallet';
 import type { WalletLedgerEntry } from '../../domain/wallet/wallet-ledger-entry';
-import { eventsForTransaction, type IntegrationEvent } from '../../domain/events/integration-event';
 import { applyTransaction } from '../../domain/wagering/apply-transaction';
 import { FailureCode } from '../../domain/wagering/failure-code';
 import { nextPendingReferenceAttempt, type PendingReferencePolicy } from '../../domain/wagering/pending-reference';
@@ -18,8 +17,8 @@ export interface ClaimedReference {
   readonly reversal: { reference?: WagerTransaction; alreadyReversed?: boolean };
   /** The reference is still missing: stores this failed lookup (`attempts`, the new count) and schedules the next one at `retryAt`. */
   scheduleRetry(attempts: number, retryAt: Date): Promise<void>;
-  /** Stores the transaction's outcome, its ledger entry (if any) and the events it produced. */
-  complete(entry: WalletLedgerEntry | undefined, events: IntegrationEvent<unknown>[]): Promise<void>;
+  /** Stores the transaction's outcome and its ledger entry (if any); the adapter writes the events it produces. */
+  complete(entry: WalletLedgerEntry | undefined): Promise<void>;
 }
 
 /** A row leased by one claim. The token identifies that claim: only the holder of the latest token may act on the row. */
@@ -95,7 +94,6 @@ export class PendingReferenceReprocessor {
   reprocess(candidate: PendingReferenceCandidate, now: Date): Promise<void> {
     return this.store.withClaimedReference(candidate, now, async (claimed) => {
       const { wallet, transaction: tx, reversal } = claimed;
-      const eventContext = { correlationId: tx.idempotencyKey, at: now };
 
       if (!reversal.reference) {
         // This lookup is the (attempts)th failed one. Exhausting the policy expires the reversal: that
@@ -104,11 +102,11 @@ export class PendingReferenceReprocessor {
         const decision = nextPendingReferenceAttempt({ attempts, pendingSince: claimed.pendingSince, now }, this.settings.policy);
         if ('retryAt' in decision) return claimed.scheduleRetry(attempts, decision.retryAt);
         tx.reject(FailureCode.ReferenceNotFound, now);
-        return claimed.complete(undefined, eventsForTransaction(tx, wallet, undefined, eventContext));
+        return claimed.complete(undefined);
       }
 
       const { entry } = applyTransaction(wallet, tx, { at: now, ...reversal });
-      await claimed.complete(entry, eventsForTransaction(tx, wallet, entry, eventContext));
+      await claimed.complete(entry);
     });
   }
 }

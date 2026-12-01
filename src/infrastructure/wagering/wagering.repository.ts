@@ -7,12 +7,11 @@ import { WagerTransaction, WagerTransactionStatus } from '../../domain/wallet/wa
 import { firstRetryAt, type PendingReferencePolicy } from '../../domain/wagering/pending-reference';
 import { applyTransaction } from '../../domain/wagering/apply-transaction';
 import { FailureCode, WageringError, discloseBalanceFor } from '../../domain/wagering/failure-code';
-import { WagerTransactionRejected, eventsForTransaction } from '../../domain/events/integration-event';
 import { fromCents, toCents } from '../database/money-mapper';
-import { enqueueOutbox } from '../outbox/outbox.publisher';
 import { classifyInfraError } from './infra-error';
+import { LedgerWrite, type LedgerOutcome } from './ledger-write';
 import {
-  exec, loadReference, lockWallet, persistOutcome, setLockTimeout, type Run, type WagerTransactionRow,
+  exec, setLockTimeout, type Run, type WagerTransactionRow,
 } from './wager-persistence';
 
 export interface SubmissionResult {
@@ -43,6 +42,7 @@ export interface InboxReceipt {
 export class WageringRepository {
   private readonly lockTimeoutMs: number;
   private readonly pendingPolicy: PendingReferencePolicy;
+  private readonly ledger: LedgerWrite;
 
   constructor(
     private readonly orm: MikroORM,
@@ -50,6 +50,7 @@ export class WageringRepository {
   ) {
     this.lockTimeoutMs = config.wagerLockTimeoutMs;
     this.pendingPolicy = config.pendingReferencePolicy;
+    this.ledger = new LedgerWrite(orm, this.lockTimeoutMs);
   }
 
   async submitTransaction(tx: WagerTransaction, now: Date, inbox?: InboxReceipt): Promise<SubmissionResult> {
@@ -68,56 +69,24 @@ export class WageringRepository {
     return applyTransaction(...args);
   }
 
-  private process(tx: WagerTransaction, now: Date, inbox?: InboxReceipt): Promise<SubmissionResult | undefined> {
-    return this.orm.em.fork().transactional(async (em) => {
-      const run: Run = (q, p) => exec(em, q, p);
-      await setLockTimeout(run, this.lockTimeoutMs);
-      const wallet = await lockWallet(run, tx.walletId);
-      // Unknown wallet: born REJECTED so the row can satisfy the schema rule that only
-      // WALLET_NOT_FOUND rejections may reference a missing wallet. No lock, balance or ledger involved.
-      if (!wallet) tx.reject(FailureCode.WalletNotFound, now);
-      if (inbox) {
-        // Same SQL transaction as the effects below: a redelivered message finds its row and replays.
-        const fresh = await run(
-          `insert into inbox_messages (consumer_name, message_id, payload_hash, received_at, processed_at)
-           values (?, ?, ?, ?, ?) on conflict do nothing returning message_id`,
-          [inbox.consumerName, inbox.messageId, tx.payloadHash, now, now],
-        );
-        if (fresh.length === 0) return undefined;
-      }
-      const inserted = await run(
-        `insert into wager_transactions (id, provider_id, external_transaction_id, idempotency_key, payload_hash,
-           wallet_id, player_id, round_id, game_id, kind, amount_cents, currency, reference_external_transaction_id,
-           status, failure_code, processed_at, created_at)
-         values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-         on conflict do nothing returning id`,
-        [tx.id, tx.providerId, tx.externalTransactionId, tx.idempotencyKey, tx.payloadHash, tx.walletId, tx.playerId,
-          tx.roundId, tx.gameId, tx.kind, toCents(tx.money), tx.money.currency,
-          tx.referenceExternalTransactionId ?? null, tx.status, tx.failureCode ?? null, tx.processedAt ?? null,
-          tx.createdAt],
-      );
-      if (inserted.length === 0) return undefined; // duplicate: resolved below, outside this tx
-
+  /** Applies the transaction through Ledger Write; undefined when it is a duplicate (resolved by the caller). */
+  private async process(tx: WagerTransaction, now: Date, inbox?: InboxReceipt): Promise<SubmissionResult | undefined> {
+    const written = await this.ledger.submit(tx, now, ({ wallet, transaction, reversal }): LedgerOutcome => {
+      // Unknown wallet: REJECTED before anything is written. No balance or ledger is involved.
       if (!wallet) {
-        await persistOutcome(run, tx, undefined, undefined, now, undefined);
-        await enqueueOutbox(run, [WagerTransactionRejected.from(tx, { correlationId: tx.idempotencyKey, at: now })]);
-        return {
-          transactionId: tx.id, status: tx.status, balance: undefined, failureCode: tx.failureCode,
-          idempotentReplay: false,
-        } satisfies SubmissionResult;
+        transaction.reject(FailureCode.WalletNotFound, now);
+        return {};
       }
-      const reversal = await loadReference(run, tx);
-      const { entry } = this.apply(wallet, tx, { at: now, ...reversal });
-      const retryAt = tx.status === WagerTransactionStatus.PendingReference ? firstRetryAt(now, this.pendingPolicy) : undefined;
-      await persistOutcome(run, tx, wallet, entry, now, retryAt);
-      await enqueueOutbox(run, eventsForTransaction(tx, wallet, entry, { correlationId: tx.idempotencyKey, at: now }));
-      return {
-        transactionId: tx.id, status: tx.status,
-        balance: discloseBalanceFor(tx.failureCode) ? wallet.balance : undefined,
-        failureCode: tx.failureCode,
-        idempotentReplay: false,
-      } satisfies SubmissionResult;
-    });
+      const { entry } = this.apply(wallet, transaction, { at: now, ...reversal });
+      const retryAt = transaction.status === WagerTransactionStatus.PendingReference
+        ? firstRetryAt(now, this.pendingPolicy) : undefined;
+      return { entry, retryAt };
+    }, inbox);
+    if (!written) return undefined;
+    return {
+      transactionId: tx.id, status: tx.status, balance: written.balance, failureCode: tx.failureCode,
+      idempotentReplay: false,
+    };
   }
 
   /**

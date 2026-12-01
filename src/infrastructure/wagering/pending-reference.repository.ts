@@ -5,22 +5,24 @@ import { FailureCode } from '../../domain/wagering/failure-code';
 import type {
   ClaimedReference, PendingReferenceCandidate, PendingReferenceStore,
 } from '../../application/wagering/pending-reference.reprocessor';
-import { enqueueOutbox } from '../outbox/outbox.publisher';
 import { metrics } from '../observability/metrics';
-import {
-  exec, loadReference, lockWallet, persistOutcome, rehydrateTransaction, setLockTimeout, type Run, type WagerTransactionRow,
-} from './wager-persistence';
 import { classifyInfraError } from './infra-error';
+import { LedgerWrite, type LedgerOutcome } from './ledger-write';
 
 /**
  * Postgres adapter of the reprocessor's store: lease of due rows (with a fresh lease token per claim),
- * wallet row lock bounded by `lockTimeoutMs`, the lease fence, outcome writes and the outbox.
+ * and the resolution of a leased row through Ledger Write, which owns the wallet lock, the outcome and the
+ * outbox. The lease fence is the guard passed to Ledger Write; the counters are recorded after commit.
  */
 export class PendingReferenceRepository implements PendingReferenceStore {
+  private readonly ledger: LedgerWrite;
+
   constructor(
     private readonly orm: MikroORM,
-    private readonly lockTimeoutMs: number,
-  ) {}
+    lockTimeoutMs: number,
+  ) {
+    this.ledger = new LedgerWrite(orm, lockTimeoutMs);
+  }
 
   async claimDue(now: Date, leaseUntil: Date, limit: number): Promise<PendingReferenceCandidate[]> {
     const rows = (await this.orm.em.getConnection().execute(
@@ -45,42 +47,39 @@ export class PendingReferenceRepository implements PendingReferenceStore {
     // Counter updates are deferred until the transaction commits: a rolled-back outcome counts nothing.
     const onCommit: (() => void)[] = [];
     try {
-      await this.orm.em.fork().transactional(async (em) => {
-        const run: Run = (q, p) => exec(em, q, p);
-        // Bounded like the submissions: a wallet held by a concurrent writer fails this row as transient
-        // (rolled back, no attempt consumed) instead of holding the batch and the lease indefinitely.
-        await setLockTimeout(run, this.lockTimeoutMs);
-        const wallet = await lockWallet(run, candidate.walletId);
-        const found = await run('select * from wager_transactions where id = ? for update', [candidate.id]);
-        const [row] = found as unknown as WagerTransactionRow[];
-        if (!wallet || !row || row.status !== WagerTransactionStatus.PendingReference) return; // resolved since it was claimed
+      // Bounded like the submissions (Ledger Write applies lock_timeout): a wallet held by a concurrent writer
+      // fails this row as transient (rolled back, no attempt consumed) instead of holding the batch and the lease.
+      await this.ledger.resolve(
+        { id: candidate.id, walletId: candidate.walletId },
+        now,
+        async (ctx): Promise<LedgerOutcome> => {
+          let outcome: LedgerOutcome = {};
+          await handle({
+            wallet: ctx.wallet,
+            transaction: ctx.transaction,
+            referenceAttempts: ctx.referenceAttempts,
+            pendingSince: ctx.pendingSince,
+            reversal: ctx.reversal,
+            scheduleRetry: async (attempts, retryAt) => {
+              outcome = { referenceAttempts: attempts, retryAt };
+              onCommit.push(() => metrics.inc('pending_reference_retries_total'));
+            },
+            complete: async (entry) => {
+              outcome = { entry };
+              if (ctx.transaction.failureCode === FailureCode.ReferenceNotFound) {
+                onCommit.push(() => metrics.inc('pending_reference_expired_total'));
+              }
+            },
+          });
+          return outcome;
+        },
         // Fence: the lease ran out while this claim waited for the lock and another claim took the row.
-        if (row.pending_reference_lease_token !== candidate.leaseToken) {
+        (row) => {
+          if (row.pending_reference_lease_token === candidate.leaseToken) return true;
           metrics.inc('pending_reference_lease_lost_total');
-          return;
-        }
-
-        const transaction = rehydrateTransaction(row);
-        await handle({
-          wallet,
-          transaction,
-          referenceAttempts: Number(row.reference_attempts),
-          pendingSince: new Date(row.pending_reference_since as string | Date),
-          reversal: await loadReference(run, transaction),
-          scheduleRetry: async (attempts, retryAt) => {
-            await run('update wager_transactions set reference_attempts = ?, next_reference_attempt_at = ? where id = ?',
-              [attempts, retryAt, candidate.id]);
-            onCommit.push(() => metrics.inc('pending_reference_retries_total'));
-          },
-          complete: async (entry, events) => {
-            await persistOutcome(run, transaction, wallet, entry, now, undefined);
-            await enqueueOutbox(run, events);
-            if (transaction.failureCode === FailureCode.ReferenceNotFound) {
-              onCommit.push(() => metrics.inc('pending_reference_expired_total'));
-            }
-          },
-        });
-      });
+          return false;
+        },
+      );
     } catch (error) {
       if (this.isTransient(error)) metrics.inc('pending_reference_transient_errors_total');
       throw error;
