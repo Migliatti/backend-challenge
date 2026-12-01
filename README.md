@@ -754,7 +754,7 @@ Pré-requisitos: Bun 1.x e Docker (Compose v2).
 ```bash
 bun install
 cp .env.example .env            # opcional: portas do host (APP_PORT, POSTGRES_PORT, LOCALSTACK_PORT)
-docker compose up -d --build    # app + PostgreSQL + LocalStack (filas wager-transactions*.fifo criadas no init)
+docker compose up -d --build    # app + PostgreSQL + LocalStack (filas wager-transactions*.fifo, tópico SNS wagering-events e fila de teste criados no init)
 curl localhost:3000/health/live
 curl localhost:3000/health/ready   # 200 só com PostgreSQL e SQS alcançáveis, senão 503
 ```
@@ -772,7 +772,7 @@ Testes (integração contra containers reais, sem mocks):
 ```bash
 bun run typecheck
 bun run test:unit         # src/**/*.test.ts (inclui a checagem de camadas), sem containers
-bun run test:int          # test/integration/: postgres (compose.test.yml) + localstack (docker-compose.yml), derruba com down -v mesmo em falha
+bun run test:int          # test/integration/: postgres + localstack (compose.test.yml), derruba com down -v mesmo em falha
 bun run test:concurrency  # test/concurrency/: mesmo stack, suíte de concorrência
 bun run test               # = test:unit && test:int && test:concurrency
 # stacks paralelas: COMPOSE_PROJECT_NAME=x POSTGRES_PORT=15445 LOCALSTACK_PORT=14579 bun run test:int

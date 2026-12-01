@@ -4,7 +4,7 @@ Decisões, trade-offs e limitações do wagering processor, descritos como estã
 
 ## Stack e organização
 
-- NestJS 10 + Bun, PostgreSQL 16, SQS (LocalStack) — `docker-compose.yml` (dev) e `compose.test.yml` (postgres de teste).
+- NestJS 10 + Bun, PostgreSQL 16, SQS e SNS (LocalStack) — `docker-compose.yml` (dev) e `compose.test.yml` (postgres e localstack de teste).
 - Camadas em `src/`: `domain/` (regras puras), `application/` (casos de uso), `infrastructure/` (SQL, migrations, SQS, logger, métricas) e `interface/` (controllers HTTP, consumidor SQS, workers agendados). `src/config.ts` valida a configuração no boot; `src/app.factory.ts` é a composição.
 - `src/domain/**`: regras puras (Money, Wallet, WagerTransaction, `applyTransaction`, failureCodes, hash, política de pendentes), testadas sem banco. Não importa NestJS, ORM nem AWS SDK (checado por `src/architecture.test.ts`).
 
