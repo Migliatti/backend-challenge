@@ -3,7 +3,9 @@ import {
   SendMessageCommand, type Message, type SQSClient,
 } from '@aws-sdk/client-sqs';
 import { FailureCode, OUTCOME_BY_FAILURE_CODE, OutcomeClass, WageringError } from '../domain/wagering/failure-code';
-import { classifyInfraError, parseTransaction } from './wagering.controller';
+import { classifyInfraError, parseTransaction, recordError, recordOutcome } from './wagering.controller';
+import { log } from '../observability/logger';
+import { metrics } from '../observability/metrics';
 import type { WageringRepository } from './wagering.repository';
 
 export const CONSUMER_NAME = 'wager-transactions';
@@ -109,14 +111,21 @@ export class WagerTransactionConsumer {
         throw new WageringError(FailureCode.InvalidPayload, 'messageId is required');
       const key = envelope.data?.idempotencyKey;
       const tx = parseTransaction(typeof key === 'string' ? key : undefined, envelope.data);
-      await this.repo.submitBet(tx, new Date(), { consumerName: CONSUMER_NAME, messageId: envelope.messageId });
+      const started = performance.now();
+      const r = await this.repo.submitBet(tx, new Date(), { consumerName: CONSUMER_NAME, messageId: envelope.messageId });
+      recordOutcome(r, tx, { correlationId: typeof key === 'string' ? key : undefined, messageId: envelope.messageId }, started);
     } catch (err) {
+      recordError(err, { messageId: m.MessageId });
       disposition = err instanceof SyntaxError ? 'dlq' : dispositionFor(err);
     }
 
     const attempt = Number(m.Attributes?.ApproximateReceiveCount ?? 1);
     if (disposition === 'retry' && attempt >= this.maxAttempts) disposition = 'dlq';
 
+    if (disposition !== 'ack') {
+      metrics.inc(disposition === 'retry' ? 'sqs_retries_total' : 'sqs_dlq_total');
+      log('warn', `sqs.${disposition}`, { messageId: m.MessageId, disposition, attempt });
+    }
     if (disposition === 'retry') {
       const delay = Math.min(this.backoffBaseMs * 2 ** (attempt - 1), 900_000);
       await this.sqs.send(new ChangeMessageVisibilityCommand({

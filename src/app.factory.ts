@@ -15,6 +15,7 @@ import { WagerConsumerWorker } from './wagering/wagering.consumer.worker';
 import { PendingReferenceWorker } from './wagering/pending-reference.reprocessor';
 import { QueriesController } from './queries/queries.controller';
 import { QueriesRepository } from './queries/queries.repository';
+import { ObservabilityController } from './observability/observability.controller';
 import { APP_CONFIG } from './tokens';
 
 @Module({})
@@ -23,7 +24,7 @@ class AppModule {
     return {
       module: AppModule,
       imports: [MikroOrmModule.forRoot(ormConfig(config.databaseUrl))],
-      controllers: [HealthController, WalletsController, WageringController, QueriesController],
+      controllers: [HealthController, WalletsController, WageringController, QueriesController, ObservabilityController],
       providers: [
         { provide: APP_CONFIG, useValue: config },
         WalletRepository,

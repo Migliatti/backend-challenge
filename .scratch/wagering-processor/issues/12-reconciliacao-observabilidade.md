@@ -4,9 +4,9 @@
 
 **Blocked by:** 08, 10
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Resposta com stored, calculated, difference, consistent, checkedEntries
-- [ ] Divergência é logada e contabilizada em métrica
-- [ ] Logs com correlationId, messageId, transactionId, walletId, providerId, sem payload financeiro completo
-- [ ] Métricas: transações por status, duplicatas, retries, DLQ, conflitos de lock, outbox lag, latência
+- [x] Resposta com stored, calculated, difference, consistent, checkedEntries
+- [x] Divergência é logada e contabilizada em métrica
+- [x] Logs com correlationId, messageId, transactionId, walletId, providerId, sem payload financeiro completo
+- [x] Métricas: transações por status, duplicatas, retries, DLQ, conflitos de lock, outbox lag, latência

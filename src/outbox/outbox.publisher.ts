@@ -1,6 +1,7 @@
 import { GetQueueUrlCommand, SendMessageCommand, type SQSClient } from '@aws-sdk/client-sqs';
 import type { MikroORM } from '@mikro-orm/postgresql';
 import { OutboxMessage } from '../domain/events/outbox-message';
+import { metrics } from '../observability/metrics';
 import type { IntegrationEvent } from '../domain/events/integration-event';
 
 /** Where published events go. Must be safe to call twice for the same message. */
@@ -76,7 +77,9 @@ export class OutboxPublisher {
         m.markPublished(new Date());
         await conn.execute(`update outbox_messages set published_at = ? where id = ?`, [m.publishedAt, m.id]);
         published++;
+        metrics.inc('outbox_published_total');
       } catch {
+        metrics.inc('outbox_publish_failures_total');
         m.scheduleRetry(now);
         await conn.execute(`update outbox_messages set attempts = ?, next_attempt_at = ? where id = ?`, [
           m.attempts, m.nextAttemptAt, m.id,
