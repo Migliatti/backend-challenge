@@ -1,11 +1,11 @@
 import type { EntityManager } from '@mikro-orm/postgresql';
-import { Money } from '../../domain/money/money';
 import { Wallet } from '../../domain/wallet/wallet';
 import {
   WagerTransaction, type WagerTransactionKind, type WagerTransactionStatus,
 } from '../../domain/wallet/wager-transaction';
 import type { WalletLedgerEntry } from '../../domain/wallet/wallet-ledger-entry';
 import { FailureCode, WageringError } from '../../domain/wagering/failure-code';
+import { fromCents, toCents } from '../database/money-mapper';
 
 /**
  * Persistence helpers shared by every ledger writer (WageringRepository and
@@ -44,12 +44,6 @@ export interface WagerTransactionRow {
   pending_attempts: number;
   created_at: string | Date;
 }
-
-export const toCents = (m: Money): string => m.toString().replace('.', '');
-export const fromCents = (cents: string | number | bigint, currency: string): Money => {
-  const c = BigInt(cents);
-  return Money.from(`${c / 100n}.${(c % 100n).toString().padStart(2, '0')}`, currency);
-};
 
 export function exec(em: EntityManager, q: string, p: unknown[]): Promise<Record<string, unknown>[]> {
   return em.getConnection().execute(q, p, 'all', em.getTransactionContext());

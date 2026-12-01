@@ -98,7 +98,7 @@ export function applyReversal(wallet: Wallet, tx: WagerTransaction, opts: Opts):
   if (opts.alreadyReversed) return reject(FailureCode.AlreadyReversed);
 
   const direction = ORIGINAL_DIRECTION[ref.kind] === LedgerDirection.Debit ? LedgerDirection.Credit : LedgerDirection.Debit;
-  if (direction === LedgerDirection.Debit && wallet.balance.lessThan(tx.money))
+  if (direction === LedgerDirection.Debit && wallet.balance.isLessThan(tx.money))
     return reject(FailureCode.ReversalInsufficientFunds);
   const { before, after } = wallet.applyMovement(direction, tx.money, opts.at);
   const entry = WalletLedgerEntry.create({
