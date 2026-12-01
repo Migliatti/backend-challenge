@@ -3,6 +3,11 @@ import { randomUUID } from 'node:crypto';
 import { MikroORM } from '@mikro-orm/postgresql';
 import { ormConfig } from '../../src/infrastructure/database/mikro-orm.config';
 import { WageringRepository } from '../../src/infrastructure/wagering/wagering.repository';
+import { PostgresWagerSubmissionStore } from '../../src/infrastructure/wagering/wager-submission.store';
+import { submissionTelemetry } from '../../src/infrastructure/wagering/submission-telemetry';
+import {
+  WagerSubmission, type SubmissionResult, type WagerSubmissionStore,
+} from '../../src/application/wagering/wager-submission';
 import { HTTP_STATUS_BY_TX_STATUS, parseTransaction } from '../../src/interface/wagering/wagering.controller';
 import { FailureCode, WageringError } from '../../src/domain/wagering/failure-code';
 import { WagerTransactionStatus } from '../../src/domain/wallet/wager-transaction';
@@ -26,13 +31,29 @@ afterAll(async () => {
 
 const sql = (q: string, p: unknown[] = []) => orm.em.getConnection().execute(q, p);
 
-class BrokenRepository extends WageringRepository {
-  constructor(orm: MikroORM, private readonly error: unknown) {
-    super(orm, testConfig());
-  }
-  protected override apply(): never {
+/** A store whose apply() fails with `error`, as if the database raised it while the transaction was applied. */
+class ApplyFails implements WagerSubmissionStore {
+  constructor(private readonly inner: WagerSubmissionStore, private readonly error: unknown) {}
+  async apply(): Promise<never> {
     throw this.error;
   }
+  recordFailed(...args: Parameters<WagerSubmissionStore['recordFailed']>) {
+    return this.inner.recordFailed(...args);
+  }
+  findOriginal(...args: Parameters<WagerSubmissionStore['findOriginal']>) {
+    return this.inner.findOriginal(...args);
+  }
+  classify(...args: Parameters<WagerSubmissionStore['classify']>) {
+    return this.inner.classify(...args);
+  }
+}
+
+/** The submission use case over the Postgres store, with apply() failing with `error`. */
+function brokenApply(error: unknown): WagerSubmission {
+  const store = new PostgresWagerSubmissionStore(orm, testConfig().wagerLockTimeoutMs);
+  return new WagerSubmission(new ApplyFails(store, error), submissionTelemetry, {
+    pendingPolicy: testConfig().pendingReferencePolicy,
+  });
 }
 
 function bet(w: TestWallet) {
@@ -47,7 +68,7 @@ describe('FAILED (permanent infrastructure error)', () => {
   test('is recorded in a separate transaction after rollback: terminal, auditable, no balance effect', async () => {
     const w = await createTestWallet(app);
     const tx = bet(w);
-    const r = await new BrokenRepository(orm, new Error('invariant broken')).submitTransaction(tx, new Date());
+    const r: SubmissionResult = await brokenApply(new Error('invariant broken')).submitTransaction(tx, new Date());
     expect(r).toMatchObject({ status: 'FAILED', failureCode: FailureCode.PermanentProcessingError, idempotentReplay: false });
     expect(r.balance?.toString()).toBe('100.00');
     expect(HTTP_STATUS_BY_TX_STATUS[WagerTransactionStatus.Failed]).toBe(500);
@@ -106,7 +127,7 @@ describe('FAILED (permanent infrastructure error)', () => {
       Object.assign(new Error('conn'), { code: 'ECONNRESET' }),
     ]) {
       const tx = bet(w);
-      await expect(new BrokenRepository(orm, err).submitTransaction(tx, new Date())).rejects.toBeDefined();
+      await expect(brokenApply(err).submitTransaction(tx, new Date())).rejects.toBeDefined();
       expect(await sql('select 1 from wager_transactions where id = ?', [tx.id])).toHaveLength(0);
     }
   });
