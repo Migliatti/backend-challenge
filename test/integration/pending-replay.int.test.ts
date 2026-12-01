@@ -45,7 +45,8 @@ const get = async (path: string) => {
 };
 const balance = async (w: TestWallet) => (await get(`/wallets/${w.walletId}`)).json.balance.amount;
 const later = (ms: number) => new Date(Date.now() + ms);
-const reprocessor = () => new PendingReferenceReprocessor(new PendingReferenceRepository(orm));
+const policy = testConfig().pendingReferencePolicy;
+const reprocessor = () => new PendingReferenceReprocessor(new PendingReferenceRepository(orm, policy), policy);
 
 /** wallet.balance must equal the balance rebuilt from its ledger entries (ticket 13 invariant, per test). */
 async function expectBalanceMatchesLedger(w: TestWallet): Promise<void> {
