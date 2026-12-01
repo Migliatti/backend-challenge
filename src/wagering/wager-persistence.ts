@@ -82,7 +82,7 @@ export async function lockWallet(run: Run, walletId: string): Promise<Wallet | u
 
 /**
  * REFUND/ROLLBACK: resolves the reference by (providerId, referenceExternalTransactionId)
- * and whether it was already reversed by the same kind. Runs under the wallet lock,
+ * and whether it was already reversed by any kind (REFUND or ROLLBACK). Runs under the wallet lock,
  * which serializes reversals of the same wallet; the partial unique index
  * wager_transactions_reversal_once_uq is the database-level guarantee.
  */
@@ -97,8 +97,9 @@ export async function loadReference(
   if (!r) return {};
   const reference = rehydrateTransaction(r);
   const prior = await run(
-    `select 1 from wager_transactions where reference_transaction_id = ? and kind = ? and status = 'PROCESSED' limit 1`,
-    [reference.id, tx.kind],
+    `select 1 from wager_transactions where reference_transaction_id = ? and kind in ('REFUND', 'ROLLBACK')
+       and status = 'PROCESSED' limit 1`,
+    [reference.id],
   );
   return { reference, alreadyReversed: prior.length > 0 };
 }
