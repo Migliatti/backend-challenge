@@ -44,4 +44,10 @@ describe('deterministic identifiers and values', () => {
     expect(formatCents(1234)).toBe('12.34');
     expect(formatCents(100000)).toBe('1000.00');
   });
+
+  test('formatCents keeps the sign of negative amounts', () => {
+    expect(formatCents(-1234)).toBe('-12.34');
+    expect(formatCents(-5)).toBe('-0.05');
+    expect(formatCents(-100000)).toBe('-1000.00');
+  });
 });

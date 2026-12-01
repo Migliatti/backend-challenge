@@ -50,8 +50,9 @@ export function shuffle<T>(rng: () => number, items: readonly T[]): T[] {
   return out;
 }
 
-/** Integer cents as a scale-2 decimal money string: 1234 -> "12.34". */
+/** Integer cents as a scale-2 decimal money string: 1234 -> "12.34", -5 -> "-0.05". */
 export function formatCents(cents: number): string {
-  const whole = Math.trunc(cents / 100);
-  return `${whole}.${String(cents % 100).padStart(2, '0')}`;
+  const sign = cents < 0 ? '-' : '';
+  const abs = Math.abs(cents);
+  return `${sign}${Math.trunc(abs / 100)}.${String(abs % 100).padStart(2, '0')}`;
 }
