@@ -67,6 +67,20 @@ export class OutboxPublisher {
       .sort((a: OutboxMessage, b: OutboxMessage) => a.occurredAt.getTime() - b.occurredAt.getTime());
   }
 
+  /**
+   * Samples the backlog into the outbox gauges, read from the database clock so every instance
+   * reports the same lag. Called periodically by the outbox role.
+   */
+  async sampleBacklog(): Promise<void> {
+    const [row] = await this.orm.em.getConnection().execute(
+      `select count(*) as pending,
+              coalesce(extract(epoch from (now() - min(occurred_at))), 0) as lag_seconds
+       from outbox_messages where published_at is null`,
+    );
+    metrics.outboxPendingEvents.set(Number(row?.pending ?? 0));
+    metrics.outboxLagSeconds.set(Math.max(0, Number(row?.lag_seconds ?? 0)));
+  }
+
   /** Returns how many messages were published. */
   async publishBatch(now: Date = new Date()): Promise<number> {
     const conn = this.orm.em.getConnection();
@@ -77,9 +91,9 @@ export class OutboxPublisher {
         m.markPublished(new Date());
         await conn.execute(`update outbox_messages set published_at = ? where id = ?`, [m.publishedAt, m.id]);
         published++;
-        metrics.inc('outbox_published_total');
+        metrics.outboxPublishAttempts.inc({ result: 'published' });
       } catch {
-        metrics.inc('outbox_publish_failures_total');
+        metrics.outboxPublishAttempts.inc({ result: 'failed' });
         m.scheduleRetry(now);
         await conn.execute(`update outbox_messages set attempts = ?, next_attempt_at = ? where id = ?`, [
           m.attempts, m.nextAttemptAt, m.id,

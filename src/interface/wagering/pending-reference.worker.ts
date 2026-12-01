@@ -4,26 +4,35 @@ import type { AppConfig } from '../../config';
 import { APP_CONFIG } from '../../tokens';
 import { PendingReferenceReprocessor } from '../../application/wagering/pending-reference.reprocessor';
 import { PendingReferenceRepository } from '../../infrastructure/wagering/pending-reference.repository';
+import { GAUGE_SAMPLE_MS, schedulePeriodic } from '../../infrastructure/observability/periodic';
 
-/** Scheduler: runs the PendingReferenceReprocessor every `pendingReferencePollMs` (0 disables). */
+/**
+ * Scheduler: runs the PendingReferenceReprocessor every `pendingReferencePollMs` (0 disables).
+ * The pending-reference gauge is sampled on every instance, whatever the poll interval.
+ */
 @Injectable()
 export class PendingReferenceWorker implements OnApplicationBootstrap, OnApplicationShutdown {
   private timer?: ReturnType<typeof setTimeout>;
   private running?: Promise<unknown>;
   private stopped = false;
+  private readonly reference: PendingReferenceRepository;
   private readonly reprocessor: PendingReferenceReprocessor;
+  private stopSampling?: () => Promise<void>;
 
   constructor(orm: MikroORM, @Optional() @Inject(APP_CONFIG) private readonly config: AppConfig) {
-    this.reprocessor = new PendingReferenceReprocessor(new PendingReferenceRepository(orm));
+    this.reference = new PendingReferenceRepository(orm);
+    this.reprocessor = new PendingReferenceReprocessor(this.reference);
   }
 
   onApplicationBootstrap(): void {
+    this.stopSampling = schedulePeriodic(() => this.reference.sampleBacklog(), GAUGE_SAMPLE_MS);
     if ((this.config?.pendingReferencePollMs ?? 0) > 0) this.schedule();
   }
 
   async onApplicationShutdown(): Promise<void> {
     this.stopped = true;
     clearTimeout(this.timer);
+    await this.stopSampling?.();
     await this.running;
   }
 

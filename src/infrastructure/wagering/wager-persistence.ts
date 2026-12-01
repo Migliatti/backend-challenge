@@ -6,6 +6,7 @@ import {
 } from '../../domain/wallet/wager-transaction';
 import type { WalletLedgerEntry } from '../../domain/wallet/wallet-ledger-entry';
 import { FailureCode, WageringError } from '../../domain/wagering/failure-code';
+import { metrics } from '../observability/metrics';
 
 /**
  * Persistence helpers shared by every ledger writer (WageringRepository and
@@ -76,8 +77,14 @@ export function rehydrateTransaction(r: WagerTransactionRow): WagerTransaction {
 
 /** Locks and maps the wallet row (every ledger writer takes this lock first). */
 export async function lockWallet(run: Run, walletId: string): Promise<Wallet | undefined> {
-  const [w] = (await run('select * from wallets where id = ? for update', [walletId])) as unknown as WalletRow[];
-  return w ? rehydrateWallet(w) : undefined;
+  const started = performance.now();
+  try {
+    const [w] = (await run('select * from wallets where id = ? for update', [walletId])) as unknown as WalletRow[];
+    return w ? rehydrateWallet(w) : undefined;
+  } finally {
+    // Timed on failure too: a lock timeout is the longest wait of all.
+    metrics.walletLockWait.observe((performance.now() - started) / 1000);
+  }
 }
 
 /**

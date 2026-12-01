@@ -10,7 +10,7 @@ import {
 import { payloadHash } from '../../domain/wagering/payload-hash';
 import { log } from '../../infrastructure/observability/logger';
 import { setLogContext } from '../../infrastructure/observability/correlation';
-import { metrics } from '../../infrastructure/observability/metrics';
+import { metrics, type Channel } from '../../infrastructure/observability/metrics';
 import { isLockConflict } from '../../infrastructure/database/sqlstate';
 import { WageringRepository, type SubmissionResult } from '../../infrastructure/wagering/wagering.repository';
 import { classifyInfraError } from '../../infrastructure/wagering/infra-error';
@@ -49,34 +49,51 @@ export class WageringController {
       const result = await this.repo.submitTransaction(tx, new Date());
       // The transaction id is the stored one: an idempotent replay returns the original, not tx.id.
       setLogContext({ transactionId: result.transactionId });
-      recordOutcome(result, tx, {}, started);
+      recordOutcome(result, tx, { channel: 'http' }, started);
       res.status(HTTP_STATUS_BY_TX_STATUS[result.status]);
       return view(result);
     } catch (err) {
-      recordError(err, {});
+      recordError(err, { channel: 'http' });
       throw toHttp(err);
     }
   }
 }
 
+interface SubmissionContext {
+  correlationId?: string;
+  messageId?: string;
+  channel: Channel;
+}
+
 /** Metrics + structured log for a resolved submission (shared by HTTP and SQS paths). */
-export function recordOutcome(
-  r: SubmissionResult, tx: WagerTransaction, ctx: { correlationId?: string; messageId?: string }, startedAt: number,
-): void {
+export function recordOutcome(r: SubmissionResult, tx: WagerTransaction, ctx: SubmissionContext, startedAt: number): void {
   const durationMs = Math.round(performance.now() - startedAt);
-  metrics.observe('wager_processing_latency_ms', durationMs);
-  if (r.idempotentReplay) metrics.inc('wager_duplicates_total');
-  else metrics.inc('wager_transactions_total', { status: r.status });
+  metrics.wagerProcessingDuration.observe({ channel: ctx.channel, kind: tx.kind }, durationMs / 1000);
+  if (r.idempotentReplay) {
+    metrics.idempotentReplays.inc({ channel: ctx.channel });
+    // On the queue path a replay is a message the inbox or the idempotency key had already seen.
+    if (ctx.channel === 'sqs') metrics.inboxDuplicates.inc({ channel: ctx.channel });
+  } else {
+    metrics.wagerTransactions.inc({
+      channel: ctx.channel, kind: tx.kind, status: r.status, failure_code: r.failureCode ?? '',
+    });
+  }
   log('info', r.idempotentReplay ? 'wager.duplicate' : 'wager.processed', {
     ...ctx, transactionId: r.transactionId, walletId: tx.walletId, providerId: tx.providerId,
     status: r.status, failureCode: r.failureCode, durationMs,
   });
 }
 
-export function recordError(err: unknown, ctx: { correlationId?: string; messageId?: string }): void {
-  if (isLockConflict(err)) metrics.inc('wager_lock_conflicts_total');
-  const code = err instanceof WageringError ? err.code : classifyInfraError(err).code;
-  metrics.inc('wager_errors_total', { failureCode: code });
+/** The failure code a thrown error is reported with: domain errors carry theirs, anything else is classified. */
+export function failureCodeOf(err: unknown): string {
+  return err instanceof WageringError ? err.code : classifyInfraError(err).code;
+}
+
+export function recordError(err: unknown, ctx: SubmissionContext): void {
+  const code = failureCodeOf(err);
+  if (isLockConflict(err)) metrics.walletLockTimeouts.inc();
+  if (code === FailureCode.IdempotencyConflict) metrics.idempotencyConflicts.inc({ channel: ctx.channel });
+  metrics.wagerErrors.inc({ channel: ctx.channel, failure_code: code });
   log(err instanceof WageringError ? 'warn' : 'error', 'wager.failed', { ...ctx, failureCode: code });
 }
 
