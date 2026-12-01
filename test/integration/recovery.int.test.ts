@@ -1,14 +1,14 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
-import { createServer } from 'node:net';
-import type { Subprocess } from 'bun';
 import { MikroORM } from '@mikro-orm/postgresql';
 import {
   ChangeMessageVisibilityCommand, DeleteMessageCommand, GetQueueAttributesCommand, SendMessageCommand, SQSClient,
 } from '@aws-sdk/client-sqs';
+import type { Role } from '../../src/config';
 import { ormConfig } from '../../src/infrastructure/database/mikro-orm.config';
 import { WageringRepository } from '../../src/infrastructure/wagering/wagering.repository';
 import { WagerTransactionConsumer } from '../../src/interface/wagering/wagering.consumer';
+import { spawnRole, stopAll } from '../processes';
 import { assertLedgerInvariant, createTestQueues, testConfig } from '../harness';
 
 /**
@@ -20,45 +20,14 @@ const cfg = testConfig();
 let orm: MikroORM;
 let sqs: SQSClient;
 let queueUrl: string;
-const procs = new Set<Subprocess>();
 
-const freePort = () =>
-  new Promise<number>((resolve) => {
-    const s = createServer().listen(0, '127.0.0.1', () => {
-      const { port } = s.address() as { port: number };
-      s.close(() => resolve(port));
-    });
-  });
-
-/** Boots a real process of `env.ROLE` (default api). Worker roles serve their health on OPS_PORT. */
-async function spawnApp(env: Record<string, string> = {}) {
-  const port = await freePort();
-  const opsPort = await freePort();
-  const servingPort = (env.ROLE ?? 'api') === 'api' ? port : opsPort;
-  const proc = Bun.spawn(['bun', 'run', 'src/main.ts'], {
-    env: {
-      ...process.env, PORT: String(port), OPS_PORT: String(opsPort), DATABASE_URL: cfg.databaseUrl,
-      SQS_ENDPOINT: cfg.sqsEndpoint, SQS_QUEUE_NAME: cfg.sqsQueueName, SQS_DLQ_NAME: cfg.sqsDlqName,
-      SQS_CONSUMER_ENABLED: 'false', ...env,
-    },
-    stdout: 'ignore',
-    stderr: 'ignore',
-  });
-  procs.add(proc);
-  const url = `http://127.0.0.1:${servingPort}`;
-  for (let i = 0; i < 150; i++) {
-    try {
-      if ((await fetch(`${url}/health/live`)).ok) return { url, proc };
-    } catch {}
-    await Bun.sleep(100);
-  }
-  throw new Error('app did not start');
-}
-
-async function kill(proc: Subprocess, signal: NodeJS.Signals = 'SIGKILL') {
-  proc.kill(signal);
-  await proc.exited;
-  procs.delete(proc);
+/**
+ * Boots a real process of `env.ROLE` (default api) through the shared multi-process
+ * helper, waiting for ready. SQS consumption is off unless a test turns it on.
+ */
+function spawnApp(env: Record<string, string> = {}) {
+  const { ROLE = 'api', ...rest } = env;
+  return spawnRole(ROLE as Role, cfg, { SQS_CONSUMER_ENABLED: 'false', ...rest });
 }
 
 beforeAll(async () => {
@@ -74,7 +43,7 @@ beforeAll(async () => {
 });
 
 afterEach(async () => {
-  await Promise.all([...procs].map((p) => kill(p)));
+  await stopAll('SIGKILL');
 });
 
 afterAll(async () => {
@@ -173,7 +142,7 @@ describe('recovery', () => {
 
     const inFlight = bodies.map((b) => submit(first.url, b).then((r) => r.status, () => 'lost' as const));
     await Bun.sleep(40);
-    await kill(first.proc);
+    await first.stop('SIGKILL');
     await Promise.all(inFlight);
 
     // Restart and let every client retry with the same idempotency key until it gets a definitive answer.

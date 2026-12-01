@@ -784,4 +784,38 @@ Sem containers, os testes de integração falham logo com uma mensagem pedindo `
 
 Configuração inválida (`ROLE` desconhecido, `DATABASE_URL` que não é postgres, porta ou nome de fila FIFO malformados) faz o processo sair com código não-zero no boot, listando todos os problemas.
 
+### Papéis (`ROLE`)
+
+Um único código; o papel escolhido por `ROLE` define qual módulo sobe (ADR 0003). Todo papel expõe `GET /health/live`, `GET /health/ready` e `GET /metrics`.
+
+| `ROLE` | Função | Porta de health e métricas | Porta no host |
+|---|---|---|---|
+| `api` | API HTTP pública (wallets, transações, consultas, reconciliação) | `PORT` (3000) | `APP_PORT` |
+| `consumer` | Consome `wager-transactions.fifo` | `OPS_PORT` (3001) | nenhuma |
+| `outbox` | Publica os eventos do outbox | `OPS_PORT` (3001) | nenhuma |
+| `pending-worker` | Reprocessa transações `PENDING_REFERENCE` | `OPS_PORT` (3001) | nenhuma |
+
+Papéis de worker nunca ligam a porta pública, então réplicas não colidem. Escala de qualquer papel:
+
+```bash
+docker compose up -d --wait --scale consumer=3 --scale outbox=3 --scale pending-worker=3
+```
+
+Comandos úteis de processo único (fora do Compose):
+
+```bash
+ROLE=consumer OPS_PORT=3001 bun run start   # worker; PORT é ignorada
+ROLE=api PORT=3000 bun run start            # API HTTP
+```
+
+**Helper multi-processo dos testes** (`test/processes.ts`): `spawnRole(role, cfg)` sobe um processo `bun` real do papel e só retorna quando `GET /health/ready` responde 200; `spawnRoles(role, n, cfg)` faz o mesmo para N réplicas, com portas distintas garantidas dentro do processo de teste. `handle.stop('SIGTERM')` encerra limpo (esperado: saída 0 ou sinal SIGTERM) e `handle.stop('SIGKILL')` simula crash. `stopAll()` encerra o que restar, em `afterEach`:
+
+```ts
+const replicas = await spawnRoles('consumer', 3, testConfig());
+await replicas[0]!.stop('SIGKILL');   // crash de uma réplica
+await stopAll();                      // afterEach
+```
+
+Smoke test do helper: `test/integration/processes.int.test.ts` (3 processos chegam a `ready` e encerram com `SIGTERM`).
+
 **Regra dos testes de integração:** o ledger é append-only e não pode ser truncado, então os testes **não dependem de banco limpo** nem de ordem. Cada teste cria seus próprios dados com IDs únicos (`createTestWallet` em `test/harness.ts`) e toda asserção filtra pelos próprios IDs — nunca contar linhas globais. Testes que precisam de um schema próprio (ex.: `migrations.int.test.ts`) criam e removem um database descartável.
