@@ -31,19 +31,35 @@ export function applyTransaction(wallet: Wallet, tx: WagerTransaction, opts: Opt
   }
 }
 
-/** WIN: one CREDIT entry, bumps wallet version. */
+/**
+ * WIN: one CREDIT entry, bumps wallet version. A WIN that names a reference must
+ * point at a PROCESSED BET of the same Round; a missing reference becomes PENDING_REFERENCE.
+ */
 export function applyWin(wallet: Wallet, tx: WagerTransaction, opts: Opts): { entry?: WalletLedgerEntry } {
   const code = ownershipViolation(wallet, tx);
   if (code) {
     tx.reject(code, opts.at);
     return {};
   }
+  let referenceTransactionId: string | undefined;
+  if (tx.referenceExternalTransactionId) {
+    if (!opts.reference) {
+      tx.markPendingReference();
+      return {};
+    }
+    const violation = referenceViolation(tx, opts.reference, WIN_REFERENCE_KINDS);
+    if (violation) {
+      tx.reject(violation, opts.at);
+      return {};
+    }
+    referenceTransactionId = opts.reference.id;
+  }
   const { before, after } = wallet.applyMovement(LedgerDirection.Credit, tx.money, opts.at);
   const entry = WalletLedgerEntry.create({
     id: (opts.newId ?? randomUUID)(), walletId: wallet.id, transactionId: tx.id, direction: LedgerDirection.Credit,
     money: tx.money, balanceBefore: before, balanceAfter: after, createdAt: opts.at,
   });
-  tx.markProcessed(undefined, opts.at);
+  tx.markProcessed(referenceTransactionId, opts.at);
   return { entry };
 }
 
@@ -65,6 +81,22 @@ const REVERSIBLE: Record<string, ReadonlySet<WagerTransactionKind>> = {
   [WagerTransactionKind.Refund]: new Set([WagerTransactionKind.Bet]),
   [WagerTransactionKind.Rollback]: new Set([WagerTransactionKind.Bet, WagerTransactionKind.Win, WagerTransactionKind.Refund]),
 };
+const WIN_REFERENCE_KINDS: ReadonlySet<WagerTransactionKind> = new Set([WagerTransactionKind.Bet]);
+
+/**
+ * Rules every reference must satisfy, whichever kind names it: same provider, player, wallet and
+ * Round, same currency (else REFERENCE_MISMATCH), a PROCESSED transaction of an allowed kind
+ * (else REFERENCE_KIND_INVALID). Returns the rejection, or undefined when the reference is valid.
+ */
+function referenceViolation(
+  tx: WagerTransaction, ref: WagerTransaction, allowed: ReadonlySet<WagerTransactionKind> | undefined,
+): FailureCode | undefined {
+  if (ref.providerId !== tx.providerId || ref.playerId !== tx.playerId || ref.walletId !== tx.walletId ||
+    ref.roundId !== tx.roundId) return FailureCode.ReferenceMismatch;
+  if (ref.money.currency !== tx.money.currency) return FailureCode.ReferenceMismatch;
+  if (!allowed?.has(ref.kind) || ref.status !== WagerTransactionStatus.Processed) return FailureCode.InvalidReferenceKind;
+  return undefined;
+}
 /** Ledger direction each reversible kind originally applied. */
 const ORIGINAL_DIRECTION: Partial<Record<WagerTransactionKind, LedgerDirection>> = {
   [WagerTransactionKind.Bet]: LedgerDirection.Debit,
@@ -89,17 +121,14 @@ export function applyReversal(wallet: Wallet, tx: WagerTransaction, opts: Opts):
   };
   const own = ownershipViolation(wallet, tx);
   if (own) return reject(own);
-  if (ref.providerId !== tx.providerId || ref.playerId !== tx.playerId || ref.walletId !== tx.walletId ||
-    ref.roundId !== tx.roundId) return reject(FailureCode.ReferenceMismatch);
-  if (ref.money.currency !== tx.money.currency) return reject(FailureCode.CurrencyMismatch);
-  if (!REVERSIBLE[tx.kind]?.has(ref.kind)) return reject(FailureCode.InvalidReferenceKind);
-  if (ref.status !== WagerTransactionStatus.Processed) return reject(FailureCode.ReferenceNotProcessed);
-  if (!ref.money.equals(tx.money)) return reject(FailureCode.ReferenceAmountMismatch);
-  if (opts.alreadyReversed) return reject(FailureCode.AlreadyReversed);
+  const violation = referenceViolation(tx, ref, REVERSIBLE[tx.kind]);
+  if (violation) return reject(violation);
+  if (!ref.money.equals(tx.money)) return reject(FailureCode.AmountMismatch);
+  if (opts.alreadyReversed) return reject(FailureCode.ReferenceAlreadyReversed);
 
   const direction = ORIGINAL_DIRECTION[ref.kind] === LedgerDirection.Debit ? LedgerDirection.Credit : LedgerDirection.Debit;
   if (direction === LedgerDirection.Debit && wallet.balance.lessThan(tx.money))
-    return reject(FailureCode.ReversalInsufficientFunds);
+    return reject(FailureCode.ReversalWouldOverdraw);
   const { before, after } = wallet.applyMovement(direction, tx.money, opts.at);
   const entry = WalletLedgerEntry.create({
     id: (opts.newId ?? randomUUID)(), walletId: wallet.id, transactionId: tx.id, direction,

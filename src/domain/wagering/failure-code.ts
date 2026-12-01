@@ -25,18 +25,19 @@ export enum FailureCode {
   // BUSINESS_REJECTION (persisted on the transaction)
   InsufficientFunds = 'INSUFFICIENT_FUNDS',
   CurrencyMismatch = 'CURRENCY_MISMATCH',
-  /** REFUND/ROLLBACK reference differs in provider, player, wallet or round. */
+  /** A reference differs in provider, player, wallet, currency or round. */
   ReferenceMismatch = 'REFERENCE_MISMATCH',
-  /** REFUND must reference a BET; ROLLBACK a BET, WIN or REFUND. */
-  InvalidReferenceKind = 'INVALID_REFERENCE_KIND',
-  /** The referenced transaction is not PROCESSED (e.g. it was REJECTED). */
-  ReferenceNotProcessed = 'REFERENCE_NOT_PROCESSED',
+  /**
+   * The reference has the wrong kind or is not PROCESSED (e.g. REJECTED, PENDING_REFERENCE).
+   * REFUND references a BET; ROLLBACK a BET, WIN or REFUND; WIN (with reference) a BET.
+   */
+  InvalidReferenceKind = 'REFERENCE_KIND_INVALID',
   /** Reversal amount differs from the reference (partial reversal is out of scope). */
-  ReferenceAmountMismatch = 'REFERENCE_AMOUNT_MISMATCH',
-  /** The reference was already reversed by the same kind of operation. */
-  AlreadyReversed = 'ALREADY_REVERSED',
+  AmountMismatch = 'AMOUNT_MISMATCH',
+  /** The reference already has a PROCESSED reversal (REFUND or ROLLBACK). */
+  ReferenceAlreadyReversed = 'REFERENCE_ALREADY_REVERSED',
   /** A reversal would leave the wallet negative (distinct from BET's INSUFFICIENT_FUNDS). */
-  ReversalInsufficientFunds = 'REVERSAL_INSUFFICIENT_FUNDS',
+  ReversalWouldOverdraw = 'REVERSAL_WOULD_OVERDRAW',
   /** The reversal's reference never arrived within the PENDING_REFERENCE retry limit/TTL. */
   ReferenceNotFound = 'REFERENCE_NOT_FOUND',
   // TRANSIENT_FAILURE
@@ -76,10 +77,9 @@ export const OUTCOME_BY_FAILURE_CODE: Readonly<Record<FailureCode, OutcomeClass>
   [FailureCode.CurrencyMismatch]: OutcomeClass.BusinessRejection,
   [FailureCode.ReferenceMismatch]: OutcomeClass.BusinessRejection,
   [FailureCode.InvalidReferenceKind]: OutcomeClass.BusinessRejection,
-  [FailureCode.ReferenceNotProcessed]: OutcomeClass.BusinessRejection,
-  [FailureCode.ReferenceAmountMismatch]: OutcomeClass.BusinessRejection,
-  [FailureCode.AlreadyReversed]: OutcomeClass.BusinessRejection,
-  [FailureCode.ReversalInsufficientFunds]: OutcomeClass.BusinessRejection,
+  [FailureCode.AmountMismatch]: OutcomeClass.BusinessRejection,
+  [FailureCode.ReferenceAlreadyReversed]: OutcomeClass.BusinessRejection,
+  [FailureCode.ReversalWouldOverdraw]: OutcomeClass.BusinessRejection,
   [FailureCode.ReferenceNotFound]: OutcomeClass.BusinessRejection,
   [FailureCode.TransientFailure]: OutcomeClass.TransientFailure,
   [FailureCode.InternalError]: OutcomeClass.PermanentFailure,

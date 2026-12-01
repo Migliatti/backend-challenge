@@ -42,8 +42,9 @@ Trade-off: lock pessimista dá throughput limitado por wallet (uma escrita por v
 
 - BET debita; WIN credita; LOSS não move saldo (registro de rodada).
 - **Valor**: BET/WIN/REFUND/ROLLBACK exigem `amount > 0`; LOSS aceita `0.00` (não move saldo, README §7). Valores negativos são sempre `VALIDATION_ERROR`.
-- REFUND referencia BET; ROLLBACK referencia BET, WIN ou REFUND. Referência precisa estar `PROCESSED`, com mesmo provider/player/wallet/round e mesmo valor (sem reversão parcial).
-- **Reversão única**: índice único parcial `(reference_transaction_id, kind) where status='PROCESSED' and kind in ('REFUND','ROLLBACK')`. A checagem de domínio (`ALREADY_REVERSED`) roda sob o lock; o índice é o backstop.
+- REFUND referencia BET; ROLLBACK referencia BET, WIN ou REFUND. Referência precisa estar `PROCESSED`, com mesmo provider/player/wallet/round e moeda (divergência: `REFERENCE_MISMATCH`) e mesmo valor (sem reversão parcial). REFUND/ROLLBACK sem referência é `400` e também é barrado pelo CHECK `wager_transactions_reversal_has_reference`.
+- WIN com referência exige um BET `PROCESSED` do mesmo Round (outro tipo ou não processado: `REFERENCE_KIND_INVALID`; outro Round/player/provider/wallet: `REFERENCE_MISMATCH`); referência ausente vira `PENDING_REFERENCE`.
+- **Reversão única**: índice único parcial `(reference_transaction_id) where status='PROCESSED' and kind in ('REFUND','ROLLBACK')`. A checagem de domínio (`REFERENCE_ALREADY_REVERSED`) roda sob o lock; o índice é o backstop.
 - **`FAILED`** (README §6.3, erro permanente de infraestrutura): um erro não classificado como transitório nem de domínio desfaz a transação SQL de processamento; em seguida, numa **transação separada**, a transação é gravada como `FAILED` com `failureCode = INTERNAL_ERROR`, `processed_at` e o saldo corrente (sem lançamento, sem mudança de saldo). É terminal e auditável: o replay com a mesma chave devolve o mesmo `FAILED` (500). Se a própria gravação falhar, o erro original sobe (500 sem registro). Erros transitórios (503) nunca viram `FAILED`.
 
 ## failureCodes e mapa HTTP
@@ -57,7 +58,7 @@ Fonte única: `src/domain/wagering/failure-code.ts` (`OUTCOME_BY_FAILURE_CODE` +
 | VALIDATION_ERROR | 400 | `VALIDATION_ERROR` (Idempotency-Key ausente ou vazio, payload inválido, kind `OPENING`, cursor inválido) | não |
 | NOT_FOUND | 404 | `WALLET_NOT_FOUND` (só em GET), `TRANSACTION_NOT_FOUND` | não |
 | IDEMPOTENCY_CONFLICT | 409 | `IDEMPOTENCY_CONFLICT` | não |
-| BUSINESS_REJECTION | 422 | `INSUFFICIENT_FUNDS`, `CURRENCY_MISMATCH`, `WALLET_NOT_FOUND` (carteira inexistente ou playerId que não é dono; sem saldo na resposta), `REFERENCE_MISMATCH`, `INVALID_REFERENCE_KIND`, `REFERENCE_NOT_PROCESSED`, `REFERENCE_AMOUNT_MISMATCH`, `ALREADY_REVERSED`, `REVERSAL_INSUFFICIENT_FUNDS`, `REFERENCE_NOT_FOUND` | sim (`REJECTED`) |
+| BUSINESS_REJECTION | 422 | `INSUFFICIENT_FUNDS`, `CURRENCY_MISMATCH`, `WALLET_NOT_FOUND` (carteira inexistente ou playerId que não é dono; sem saldo na resposta), `REFERENCE_MISMATCH`, `REFERENCE_KIND_INVALID` (também para referência não `PROCESSED`), `AMOUNT_MISMATCH`, `REFERENCE_ALREADY_REVERSED`, `REVERSAL_WOULD_OVERDRAW`, `REFERENCE_NOT_FOUND` | sim (`REJECTED`) |
 | PERMANENT_FAILURE | 500 | `INTERNAL_ERROR` | sim (`FAILED`), em transação separada após o rollback |
 | TRANSIENT_FAILURE | 503 | `TRANSIENT_FAILURE` | não — reenviar com a mesma chave é seguro |
 
@@ -74,7 +75,7 @@ Rejeições de negócio são persistidas e o replay devolve o mesmo 422.
 
 ## PENDING_REFERENCE (TTL de pendentes)
 
-REFUND/ROLLBACK cuja referência ainda não chegou fica `PENDING_REFERENCE` (202). Política em `src/domain/wagering/pending-reference.ts`: backoff exponencial 1s, 2s, 4s… limitado a 60s, **no máximo 12 tentativas e TTL de 15 min** desde a criação (o que vier primeiro); depois disso vira `REJECTED` com `REFERENCE_NOT_FOUND`. Quando a referência é processada, as reversões que esperam por ela ficam devidas imediatamente. O `PendingReferenceWorker` reprocessa sob o lock da wallet e re-lê a linha `FOR UPDATE`, então é seguro com várias instâncias.
+REFUND/ROLLBACK (e WIN com referência) cuja referência ainda não chegou fica `PENDING_REFERENCE` (202). Política em `src/domain/wagering/pending-reference.ts`: backoff exponencial 1s, 2s, 4s… limitado a 60s, **no máximo 12 tentativas e TTL de 15 min** desde a criação (o que vier primeiro); depois disso vira `REJECTED` com `REFERENCE_NOT_FOUND`. Quando a referência é processada, as reversões que esperam por ela ficam devidas imediatamente. O `PendingReferenceWorker` reprocessa sob o lock da wallet e re-lê a linha `FOR UPDATE`, então é seguro com várias instâncias.
 
 ## Outbox
 
