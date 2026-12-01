@@ -23,8 +23,21 @@ describe('health endpoints (real Postgres + LocalStack)', () => {
     expect(res.status).toBe(200);
     expect(await res.json()).toMatchObject({
       status: 'ok',
-      checks: { postgres: 'up', sqs: 'up' },
+      checks: {
+        postgres: { state: 'up', latencyMs: expect.any(Number) },
+        sqs: { state: 'up', latencyMs: expect.any(Number) },
+      },
     });
+  });
+
+  test('GET /health/ready reports a non-negative integer latencyMs for each dependency', async () => {
+    const res = await fetch(`${app.url}/health/ready`);
+    const body = (await res.json()) as { checks: Record<string, { state: string; latencyMs: number }> };
+    for (const dependency of ['postgres', 'sqs']) {
+      const { latencyMs } = body.checks[dependency]!;
+      expect(Number.isInteger(latencyMs)).toBe(true);
+      expect(latencyMs).toBeGreaterThanOrEqual(0);
+    }
   });
 });
 
@@ -63,7 +76,13 @@ describe('readiness when a real dependency is down', () => {
     try {
       const res = await ready();
       expect(res.status).toBe(503);
-      expect(res.body).toMatchObject({ status: 'error', checks: { postgres: 'down', sqs: 'up' } });
+      expect(res.body).toMatchObject({
+        status: 'error',
+        checks: {
+          postgres: { state: 'down', latencyMs: expect.any(Number) },
+          sqs: { state: 'up', latencyMs: expect.any(Number) },
+        },
+      });
     } finally {
       startService('postgres');
     }
@@ -75,7 +94,13 @@ describe('readiness when a real dependency is down', () => {
     try {
       const res = await ready();
       expect(res.status).toBe(503);
-      expect(res.body).toMatchObject({ status: 'error', checks: { postgres: 'up', sqs: 'down' } });
+      expect(res.body).toMatchObject({
+        status: 'error',
+        checks: {
+          postgres: { state: 'up', latencyMs: expect.any(Number) },
+          sqs: { state: 'down', latencyMs: expect.any(Number) },
+        },
+      });
     } finally {
       startService('localstack');
     }
@@ -89,7 +114,11 @@ describe('readiness when a real dependency is down', () => {
       // The probe must answer on its own: the client gives up after 10s, which fails the test instead of hanging it.
       const res = await fetch(`${app.url}/health/ready`, { signal: AbortSignal.timeout(10_000) });
       expect(res.status).toBe(503);
-      expect(await res.json()).toMatchObject({ checks: { postgres: 'down', sqs: 'up' } });
+      const body = (await res.json()) as { checks: { postgres: { state: string; latencyMs: number } } };
+      expect(body).toMatchObject({ checks: { postgres: { state: 'down' }, sqs: { state: 'up' } } });
+      // The hung check is cut at READY_TIMEOUT_MS (1500ms in testConfig), so its latency reports that budget.
+      expect(body.checks.postgres.latencyMs).toBeGreaterThanOrEqual(1000);
+      expect(body.checks.postgres.latencyMs).toBeLessThan(5000);
       expect(Date.now() - started).toBeLessThan(10_000);
     } finally {
       unpauseService('postgres');

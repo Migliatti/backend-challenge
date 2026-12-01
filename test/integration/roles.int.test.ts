@@ -35,7 +35,7 @@ describe('every role boots to ready and exits cleanly on SIGTERM', () => {
       let exit!: ProcessExit;
       try {
         const ready = await fetch(`${url}/health/ready`);
-        expect(await ready.json()).toMatchObject({ status: 'ok', checks: { postgres: 'up', sqs: 'up' } });
+        expect(await ready.json()).toMatchObject({ status: 'ok', checks: { postgres: { state: 'up' }, sqs: { state: 'up' } } });
         expect((await fetch(`${url}/metrics`)).status).toBe(200);
 
         if (role === 'api') {
