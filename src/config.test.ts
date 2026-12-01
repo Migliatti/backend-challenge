@@ -13,6 +13,7 @@ describe('loadConfig defaults', () => {
     expect(config.sqsDlqName).toBe('wager-transactions-dlq.fifo');
     expect(config.sqsEventsQueueName).toBe('wallet-events.fifo');
     expect(config.sqsMaxAttempts).toBe(5);
+    expect(config.pendingReferencePollMs).toBe(500);
   });
 });
 

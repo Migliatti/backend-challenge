@@ -9,7 +9,7 @@ import { FailureCode, WageringError, discloseBalanceFor } from '../../domain/wag
 import { WagerTransactionRejected, eventsForTransaction } from '../../domain/events/integration-event';
 import { fromCents, toCents } from '../database/money-mapper';
 import { enqueueOutbox } from '../outbox/outbox.publisher';
-import { schedulePendingReference } from './pending-reference.repository';
+import { wakePendingDependents } from './pending-reference.repository';
 import { classifyInfraError } from './infra-error';
 import {
   exec, loadReference, lockWallet, persistOutcome, setLockTimeout, type Run, type WagerTransactionRow,
@@ -97,7 +97,7 @@ export class WageringRepository {
       if (inserted.length === 0) return undefined; // duplicate: resolved below, outside this tx
 
       if (!wallet) {
-        await persistOutcome(run, tx, undefined);
+        await persistOutcome(run, tx, undefined, undefined, now);
         await enqueueOutbox(run, [WagerTransactionRejected.from(tx, { correlationId: tx.idempotencyKey, at: now })]);
         return {
           transactionId: tx.id, status: tx.status, balance: undefined, failureCode: tx.failureCode,
@@ -106,8 +106,8 @@ export class WageringRepository {
       }
       const reversal = await loadReference(run, tx);
       const { entry } = this.apply(wallet, tx, { at: now, ...reversal });
-      await persistOutcome(run, tx, wallet, entry);
-      await schedulePendingReference(run, tx, now);
+      await persistOutcome(run, tx, wallet, entry, now);
+      await wakePendingDependents(run, tx, now);
       await enqueueOutbox(run, eventsForTransaction(tx, wallet, entry, { correlationId: tx.idempotencyKey, at: now }));
       return {
         transactionId: tx.id, status: tx.status,

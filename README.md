@@ -803,7 +803,7 @@ Lidas em `src/config.ts`; os padrões servem ao desenvolvimento local.
 | `SQS_MAX_ATTEMPTS` | `5` | Tentativas de uma mensagem com falha transitória ou não classificada antes de ir para a DLQ. |
 | `READY_TIMEOUT_MS` | `3000` | Orçamento de cada checagem de dependência em `GET /health/ready`. |
 | `OUTBOX_POLL_MS` | `1000` | Intervalo de publicação do outbox (papel `outbox`). |
-| `PENDING_REFERENCE_POLL_MS` | `1000` | Intervalo do reprocessamento de `PENDING_REFERENCE` (papel `pending-worker`; `0` desliga). |
+| `PENDING_REFERENCE_POLL_MS` | `500` | Intervalo da varredura de `PENDING_REFERENCE` (papel `pending-worker`; `0` desliga). |
 
 **Filas por nome, não por URL.** As variáveis `SQS_*_NAME` recebem nomes de fila, validados como FIFO (`*.fifo`). A URL de cada fila não é configurada: o processo a resolve a partir do nome com `GetQueueUrl` sobre o `SQS_ENDPOINT`, na hora do uso (consumidor, publicação do outbox e a checagem da fila principal em `/health/ready`). Assim o mesmo ambiente sobe com LocalStack ou SQS real trocando só o endpoint, e a URL nunca fica desatualizada em relação ao nome. Trade-off: cada uso resolve a URL de novo (uma chamada extra ao SQS por operação; em `/health/ready`, dentro do `READY_TIMEOUT_MS`).
 

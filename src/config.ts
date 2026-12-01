@@ -99,7 +99,7 @@ export function loadConfig(env: Env = process.env): AppConfig {
     outboxPollMs: integer('OUTBOX_POLL_MS', 1000, 0),
     sqsDlqName: fifoName('SQS_DLQ_NAME', 'wager-transactions-dlq.fifo'),
     sqsMaxAttempts: integer('SQS_MAX_ATTEMPTS', 5, 1),
-    pendingReferencePollMs: integer('PENDING_REFERENCE_POLL_MS', 1000, 0),
+    pendingReferencePollMs: integer('PENDING_REFERENCE_POLL_MS', 500, 0),
     wagerLockTimeoutMs: integer('WAGER_LOCK_TIMEOUT_MS', 5000, 1),
   };
 

@@ -1,10 +1,11 @@
 import type { EntityManager } from '@mikro-orm/postgresql';
 import { Wallet } from '../../domain/wallet/wallet';
 import {
-  WagerTransaction, type WagerTransactionKind, type WagerTransactionStatus,
+  WagerTransaction, WagerTransactionStatus, type WagerTransactionKind,
 } from '../../domain/wallet/wager-transaction';
 import type { WalletLedgerEntry } from '../../domain/wallet/wallet-ledger-entry';
 import { FailureCode, WageringError, discloseBalanceFor } from '../../domain/wagering/failure-code';
+import { firstRetryAt } from '../../domain/wagering/pending-reference';
 import { fromCents, toCents } from '../database/money-mapper';
 
 /**
@@ -41,7 +42,9 @@ export interface WagerTransactionRow {
   status: WagerTransactionStatus;
   failure_code: FailureCode | null;
   result_balance_cents: string | number | null;
-  pending_attempts: number;
+  reference_attempts: number;
+  next_reference_attempt_at: string | Date | null;
+  pending_reference_since: string | Date | null;
   created_at: string | Date;
 }
 
@@ -112,16 +115,22 @@ export async function loadReference(
 
 /**
  * Writes the outcome of applying `tx` to `wallet` (already mutated in memory):
- * transaction status/result (clearing next_attempt_at), the ledger entry if any,
- * and the wallet with optimistic version check on top of the row lock.
+ * transaction status/result, the ledger entry if any, and the wallet with optimistic
+ * version check on top of the row lock. A transaction left PENDING_REFERENCE gets its
+ * first retry schedule in this same statement (the row CHECK requires it); any other
+ * outcome clears the next attempt and keeps pending_reference_since as history.
  */
-export async function persistOutcome(run: Run, tx: WagerTransaction, wallet: Wallet | undefined, entry?: WalletLedgerEntry) {
+export async function persistOutcome(
+  run: Run, tx: WagerTransaction, wallet: Wallet | undefined, entry: WalletLedgerEntry | undefined, now: Date,
+) {
   const balance = wallet && discloseBalanceFor(tx.failureCode) ? toCents(wallet.balance) : null;
+  const pending = tx.status === WagerTransactionStatus.PendingReference;
   await run(
     `update wager_transactions set status = ?, failure_code = ?, processed_at = ?, result_balance_cents = ?,
-       reference_transaction_id = ?, next_attempt_at = null where id = ?`,
+       reference_transaction_id = ?, next_reference_attempt_at = ?,
+       pending_reference_since = coalesce(?, pending_reference_since) where id = ?`,
     [tx.status, tx.failureCode ?? null, tx.processedAt ?? null, balance,
-      tx.referenceTransactionId ?? null, tx.id],
+      tx.referenceTransactionId ?? null, pending ? firstRetryAt(now) : null, pending ? now : null, tx.id],
   );
   if (!wallet || !entry) return;
   await run(
