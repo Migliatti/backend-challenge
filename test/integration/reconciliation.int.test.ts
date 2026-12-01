@@ -64,13 +64,13 @@ describe('POST /wallets/:walletId/reconciliation', () => {
     const w = await newWallet('100.00');
     await bet(w, '10.00');
     await orm.em.getConnection().execute('update wallets set balance_cents = 9500 where id = ?', [w.walletId]);
-    const before = (await metrics()).get('reconciliation_divergences_total') ?? 0;
+    const before = (await metrics()).get('wallet_reconciliation_divergence_total') ?? 0;
     const r = await reconcile(w.walletId);
     expect(r.body).toMatchObject({
       storedBalance: { amount: '95.00' }, calculatedBalance: { amount: '90.00' },
       difference: { amount: '5.00', currency: 'BRL' }, consistent: false, checkedEntries: 2,
     });
-    expect((await metrics()).get('reconciliation_divergences_total')).toBe(before + 1);
+    expect((await metrics()).get('wallet_reconciliation_divergence_total')).toBe(before + 1);
     const [row] = await orm.em.getConnection().execute('select balance_cents from wallets where id = ?', [w.walletId]);
     expect(String(row?.balance_cents)).toBe('9500');
     // undo the injected drift so the global balance == ledger invariant (ticket 13) holds
@@ -83,14 +83,22 @@ describe('POST /wallets/:walletId/reconciliation', () => {
 });
 
 describe('GET /metrics', () => {
-  test('exposes transaction status counts, latency and outbox lag', async () => {
-    const processed = 'wager_transactions_total{status="PROCESSED"}';
+  test('counts the resolved transaction by channel, kind, status and failure code, and times it', async () => {
+    const processed = 'wager_transactions_total{channel="http",kind="BET",status="PROCESSED",failure_code=""}';
+    const timed = 'wager_processing_duration_seconds_count{channel="http",kind="BET"}';
     const before = (await metrics()).get(processed) ?? 0;
+    const timedBefore = (await metrics()).get(timed) ?? 0;
     const w = await newWallet('10.00');
     await bet(w, '1.00');
     const m = await metrics();
     expect(m.get(processed)).toBe(before + 1);
-    expect(m.get('wager_processing_latency_ms_count')).toBeGreaterThan(0);
-    expect(typeof m.get('outbox_lag_ms')).toBe('number');
+    expect(m.get(timed)).toBe(timedBefore + 1);
+  });
+
+  test('counts each reconciliation run', async () => {
+    const before = (await metrics()).get('wallet_reconciliations_total') ?? 0;
+    const w = await newWallet('10.00');
+    await reconcile(w.walletId);
+    expect((await metrics()).get('wallet_reconciliations_total')).toBe(before + 1);
   });
 });

@@ -5,6 +5,7 @@ import {
 } from '../../domain/wallet/wager-transaction';
 import type { WalletLedgerEntry } from '../../domain/wallet/wallet-ledger-entry';
 import { FailureCode, WageringError, discloseBalanceFor } from '../../domain/wagering/failure-code';
+import { metrics, type Channel } from '../observability/metrics';
 import { fromCents, toCents } from '../database/money-mapper';
 
 /**
@@ -83,10 +84,16 @@ export function rehydrateTransaction(r: WagerTransactionRow): WagerTransaction {
   });
 }
 
-/** Locks and maps the wallet row (every ledger writer takes this lock first). */
-export async function lockWallet(run: Run, walletId: string): Promise<Wallet | undefined> {
-  const [w] = (await run('select * from wallets where id = ? for update', [walletId])) as unknown as WalletRow[];
-  return w ? rehydrateWallet(w) : undefined;
+/** Locks and maps the wallet row (every ledger writer takes this lock first). `channel` attributes the wait. */
+export async function lockWallet(run: Run, walletId: string, channel: Channel): Promise<Wallet | undefined> {
+  const started = performance.now();
+  try {
+    const [w] = (await run('select * from wallets where id = ? for update', [walletId])) as unknown as WalletRow[];
+    return w ? rehydrateWallet(w) : undefined;
+  } finally {
+    // Timed on failure too: a lock timeout is the longest wait of all.
+    metrics.walletLockWait.observe({ channel }, (performance.now() - started) / 1000);
+  }
 }
 
 /**

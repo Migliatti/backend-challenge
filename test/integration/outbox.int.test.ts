@@ -96,7 +96,7 @@ describe('transactional outbox', () => {
     const ids = (await rowsFor(walletId, transactionId)).map((r: any) => r.id);
     const crashed = new OutboxPublisher(orm, new RecordingSink(), { batchSize: 1000, leaseMs: 30_000 });
     const claimed = await crashed.claim(new Date()); // ...then the process "dies"
-    expect(claimed.map((m) => m.id)).toEqual(expect.arrayContaining(ids));
+    expect(claimed.map((c) => c.message.id)).toEqual(expect.arrayContaining(ids));
 
     const survivor = new RecordingSink();
     const other = new OutboxPublisher(orm, survivor, { batchSize: 1000 });

@@ -3,6 +3,9 @@ import { SQSClient } from '@aws-sdk/client-sqs';
 import type { AppConfig } from '../../config';
 import { APP_CONFIG } from '../../tokens';
 import { WageringRepository } from '../../infrastructure/wagering/wagering.repository';
+import { runUnitOfWork } from '../../infrastructure/observability/correlation';
+import { log } from '../../infrastructure/observability/logger';
+import { errorClassOf, levelFor } from '../../infrastructure/observability/error-class';
 import { WagerTransactionConsumer } from './wagering.consumer';
 
 /** Long-polls the wager-transactions queue while the app runs; on shutdown (SIGTERM) drains in-flight work. */
@@ -21,7 +24,12 @@ export class WagerConsumerWorker implements OnApplicationBootstrap, OnApplicatio
   onApplicationBootstrap(): void {
     this.loop = (async () => {
       while (!this.stopped) {
-        await this.consumer.pollOnce().catch(() => new Promise((r) => setTimeout(r, 1000)));
+        // A failed receive cycle is logged under its own id; the messages of a cycle carry theirs.
+        await runUnitOfWork(() => this.consumer.pollOnce(), (error) => {
+          const errorClass = errorClassOf(error);
+          log(levelFor(errorClass), 'sqs.cycle_failed', { errorClass });
+          return new Promise((r) => setTimeout(r, 1000));
+        });
       }
     })();
   }

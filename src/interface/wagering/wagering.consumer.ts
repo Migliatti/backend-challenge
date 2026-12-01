@@ -3,12 +3,18 @@ import {
   SendMessageCommand, type Message, type SQSClient,
 } from '@aws-sdk/client-sqs';
 import { FailureCode, OutcomeClass, WageringError } from '../../domain/wagering/failure-code';
-import { parseTransaction, recordError, recordOutcome } from './wagering.controller';
+import { parseTransaction } from './wagering.parse';
 import { log } from '../../infrastructure/observability/logger';
 import { metrics } from '../../infrastructure/observability/metrics';
+import { correlationIdFrom, runWithLogContext, setLogContext } from '../../infrastructure/observability/correlation';
+import { levelFor, type ErrorClass } from '../../infrastructure/observability/error-class';
 import type { WageringRepository } from '../../infrastructure/wagering/wagering.repository';
+import { failureCodeOf, recordError, recordOutcome } from '../../infrastructure/wagering/wagering.outcome';
 
 export const CONSUMER_NAME = 'wager-transactions';
+
+/** Why a queue message is retried or moved to the DLQ: its body is not JSON, or the failure code of the error. */
+export type DeliveryReason = 'MALFORMED_JSON' | FailureCode;
 
 export interface ConsumerOptions {
   queueName: string;
@@ -104,30 +110,40 @@ export class WagerTransactionConsumer {
         }));
         continue;
       }
-      await this.handle(m, queue, dlq);
+      // Each queue message is its own unit of work: its lines carry its correlation id and SQS message id.
+      await runWithLogContext(
+        { correlationId: correlationOf(m), messageId: m.MessageId },
+        () => this.handle(m, queue, dlq),
+      );
     }
   }
 
   private async handle(m: Message, queue: string, dlq: string): Promise<void> {
     let disposition: Disposition = 'ack';
+    let reason: DeliveryReason | 'NONE' = 'NONE';
     try {
       const envelope = parseEnvelope(m.Body);
       const key = envelope.data?.idempotencyKey;
       const tx = parseTransaction(typeof key === 'string' ? key : undefined, envelope.data);
+      setLogContext({ walletId: tx.walletId, providerId: tx.providerId });
       const started = performance.now();
       const r = await this.repo.submitTransaction(tx, new Date(), { consumerName: CONSUMER_NAME, messageId: envelope.messageId });
-      recordOutcome(r, tx, { correlationId: typeof key === 'string' ? key : undefined, messageId: envelope.messageId }, started);
+      recordOutcome(r, tx, { channel: 'sqs' }, started);
     } catch (err) {
-      recordError(err, { messageId: m.MessageId });
+      recordError(err, { channel: 'sqs' });
       disposition = dispositionFor(err);
+      reason = err instanceof SyntaxError ? 'MALFORMED_JSON' : failureCodeOf(err);
     }
 
     const attempt = Number(m.Attributes?.ApproximateReceiveCount ?? 1);
     if (disposition === 'retry' && attempt >= this.maxAttempts) disposition = 'dlq';
 
+    if (disposition === 'retry') metrics.consumerRetries.inc({ reason });
+    if (disposition === 'dlq') metrics.dlqMessages.inc({ reason });
+    // A message moved to the DLQ is a permanent failure (error); one returned for another attempt is transient (warn).
     if (disposition !== 'ack') {
-      metrics.inc(disposition === 'retry' ? 'sqs_retries_total' : 'sqs_dlq_total');
-      log('warn', `sqs.${disposition}`, { messageId: m.MessageId, disposition, attempt });
+      const errorClass: ErrorClass = disposition === 'dlq' ? 'permanent' : 'transient';
+      log(levelFor(errorClass), `sqs.${disposition}`, { disposition, attempt, failureCode: reason, errorClass });
     }
     if (disposition === 'retry') {
       const delay = Math.min(this.backoffBaseMs * 2 ** (attempt - 1), 900_000);
@@ -151,6 +167,20 @@ interface Envelope {
   type: 'WagerTransactionRequested';
   occurredAt: string;
   data?: Record<string, unknown>;
+}
+
+/**
+ * Correlation id of a queue message: the producer's envelope messageId when the body is readable, else
+ * the SQS message id. An id that is not safe to log is replaced, as for X-Correlation-Id.
+ */
+export function correlationOf(m: Pick<Message, 'Body' | 'MessageId'>): string {
+  let producerId: unknown;
+  try {
+    producerId = (JSON.parse(m.Body ?? '') as { messageId?: unknown }).messageId;
+  } catch {
+    producerId = undefined; // unreadable: parseEnvelope reports it below
+  }
+  return correlationIdFrom(typeof producerId === 'string' ? producerId : m.MessageId);
 }
 
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/;

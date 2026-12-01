@@ -23,7 +23,7 @@ describe('multi-process helper', () => {
     for (const replica of replicas) {
       const ready = await fetch(`${replica.url}/health/ready`);
       expect(ready.status).toBe(200);
-      expect(await ready.json()).toMatchObject({ status: 'ok', checks: { postgres: 'up', sqs: 'up' } });
+      expect(await ready.json()).toMatchObject({ status: 'ok', checks: { postgres: { state: 'up' }, sqs: { state: 'up' } } });
     }
 
     const exits = await Promise.all(replicas.map((r) => r.stop('SIGTERM')));

@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import { MikroORM } from '@mikro-orm/postgresql';
 import { ormConfig } from '../../src/infrastructure/database/mikro-orm.config';
-import { createPendingReferenceReprocessor } from '../../src/app.factory';
+import { createPendingReferenceReprocessor, createPendingReferenceRepository } from '../../src/app.factory';
 import { PendingReferenceRepository } from '../../src/infrastructure/wagering/pending-reference.repository';
 import { createTestWallet, startApp, testConfig, type RunningApp, type TestWallet, assertLedgerInvariant } from '../harness';
 
@@ -40,7 +40,7 @@ const events = async (txId: string) =>
 const directions = async (txId: string) =>
   (await sql('select direction from wallet_ledger_entries where transaction_id = ?', [txId])).map((r: any) => r.direction);
 const later = (ms: number) => new Date(Date.now() + ms);
-const reprocessor = () => createPendingReferenceReprocessor(orm, testConfig());
+const reprocessor = () => createPendingReferenceReprocessor(createPendingReferenceRepository(orm, testConfig()), testConfig());
 
 describe('PENDING_REFERENCE reprocessing', () => {
   test('a reference that arrives rejected ends the pending reversal on the first due sweep, after its backoff', async () => {

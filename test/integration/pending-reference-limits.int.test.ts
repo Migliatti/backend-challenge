@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import { MikroORM } from '@mikro-orm/postgresql';
 import { ormConfig } from '../../src/infrastructure/database/mikro-orm.config';
-import { createPendingReferenceReprocessor } from '../../src/app.factory';
+import { createPendingReferenceReprocessor, createPendingReferenceRepository } from '../../src/app.factory';
 import { spawnRole, stopAll, type RoleProcess } from '../processes';
 import { assertLedgerInvariant, createTestWallet, startApp, testConfig, type RunningApp, type TestWallet } from '../harness';
 import { eventually } from '../infra';
@@ -105,7 +105,7 @@ describe('PENDING_REFERENCE retry limits from the environment', () => {
       const pending = await post(ttlApp.url, refund);
       expect(pending).toMatchObject({ status: 202 });
 
-      const reprocessor = createPendingReferenceReprocessor(orm, ttlConfig);
+      const reprocessor = createPendingReferenceReprocessor(createPendingReferenceRepository(orm, ttlConfig), ttlConfig);
       await reprocessor.runOnce(new Date(Date.now() + 150));
       expect(await attempts(pending.json.transactionId)).toBe(1);
       const [row]: any[] = await sql('select status from wager_transactions where id = ?', [pending.json.transactionId]);
