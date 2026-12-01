@@ -69,7 +69,7 @@ Reversão de uma Aposta, Ganho ou Reembolso. Desfaz o efeito da Referência sobr
 _Evitar_: estorno (sinônimo para não usar aqui)
 
 **Reversão** (Reversal):
-Termo geral para Reembolso e Rollback: operação que desfaz o efeito de outra Wager Transaction.
+Termo geral para Reembolso e Rollback: operação que desfaz o efeito de outra Wager Transaction. Só vale para uma Referência do mesmo Provider, Player, Wallet, Rodada e moeda, e devolve o valor integral dela: não há reversão parcial.
 
 **Referência** (Reference):
 Wager Transaction anterior, identificada pelo id do Provider, que uma Reversão ou um Ganho aponta. Uma Referência pode ser revertida no máximo uma vez.
