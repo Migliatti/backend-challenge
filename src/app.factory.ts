@@ -9,6 +9,7 @@ import type { NextFunction, Request, Response } from 'express';
 import type { AppConfig, Role } from './config';
 import { correlationIdFrom, runWithCorrelationId } from './infrastructure/observability/correlation';
 import { createJsonLogger, PinoLoggerService } from './infrastructure/observability/nest-logger';
+import { setProcessLogger } from './infrastructure/observability/logger';
 import { ormConfig } from './infrastructure/database/mikro-orm.config';
 import { HealthController } from './interface/health/health.controller';
 import { WalletsController } from './interface/wallets/wallets.controller';
@@ -79,7 +80,9 @@ export async function createApp(
   config: AppConfig,
   options: { logger?: LoggerService | LogLevel[] | false } = {},
 ): Promise<INestApplication> {
-  const logger = options.logger === undefined ? new PinoLoggerService(createJsonLogger()) : options.logger;
+  const processLogger = createJsonLogger({ role: config.role, instanceId: config.instanceId, level: config.logLevel });
+  setProcessLogger(processLogger);
+  const logger = options.logger === undefined ? new PinoLoggerService(processLogger) : options.logger;
   const app = await NestFactory.create(AppModule.forConfig(config), { logger });
   // Every response carries the request's correlation id; logs written while handling it carry it too.
   app.use((req: Request, res: Response, next: NextFunction) => {

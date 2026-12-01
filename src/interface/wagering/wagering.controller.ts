@@ -9,6 +9,7 @@ import {
 } from '../../domain/wagering/failure-code';
 import { payloadHash } from '../../domain/wagering/payload-hash';
 import { log } from '../../infrastructure/observability/logger';
+import { setLogContext } from '../../infrastructure/observability/correlation';
 import { metrics } from '../../infrastructure/observability/metrics';
 import { isLockConflict } from '../../infrastructure/database/sqlstate';
 import { WageringRepository, type SubmissionResult } from '../../infrastructure/wagering/wagering.repository';
@@ -44,12 +45,15 @@ export class WageringController {
     const started = performance.now();
     try {
       const tx = parseTransaction(key, body);
+      setLogContext({ walletId: tx.walletId, providerId: tx.providerId });
       const result = await this.repo.submitTransaction(tx, new Date());
-      recordOutcome(result, tx, { correlationId: key }, started);
+      // The transaction id is the stored one: an idempotent replay returns the original, not tx.id.
+      setLogContext({ transactionId: result.transactionId });
+      recordOutcome(result, tx, {}, started);
       res.status(HTTP_STATUS_BY_TX_STATUS[result.status]);
       return view(result);
     } catch (err) {
-      recordError(err, { correlationId: key });
+      recordError(err, {});
       throw toHttp(err);
     }
   }

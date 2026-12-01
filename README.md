@@ -804,6 +804,10 @@ Lidas em `src/config.ts`; os padrões servem ao desenvolvimento local.
 | `READY_TIMEOUT_MS` | `3000` | Orçamento de cada checagem de dependência em `GET /health/ready`. |
 | `OUTBOX_POLL_MS` | `1000` | Intervalo de publicação do outbox (papel `outbox`). |
 | `PENDING_REFERENCE_POLL_MS` | `1000` | Intervalo do reprocessamento de `PENDING_REFERENCE` (papel `pending-worker`; `0` desliga). |
+| `LOG_LEVEL` | `info` (`silent` com `NODE_ENV=test`) | Nível mínimo dos logs JSON no stdout: `fatal`, `error`, `warn`, `info`, `debug`, `trace` ou `silent`. |
+| `INSTANCE_ID` | um id novo a cada boot | Identifica o processo em cada linha de log (campo `instanceId`); letras, dígitos, `.`, `_`, `:` ou `-`. |
+
+**Logs.** Cada linha é JSON com `level`, `time`, `msg`, `role` e `instanceId`, e carrega o `correlationId` da requisição (recebido em `X-Correlation-Id` ou gerado) e os ids conhecidos da transação (`transactionId`, `walletId`, `providerId`). Valores monetários (`amount`, `money`, `balance`, `balanceBefore`, `balanceAfter`) e corpos de requisição são redigidos por uma regra central (`REDACTED_KEYS` em `src/infrastructure/observability/nest-logger.ts`).
 
 **Filas por nome, não por URL.** As variáveis `SQS_*_NAME` recebem nomes de fila, validados como FIFO (`*.fifo`). A URL de cada fila não é configurada: o processo a resolve a partir do nome com `GetQueueUrl` sobre o `SQS_ENDPOINT`, na hora do uso (consumidor, publicação do outbox e a checagem da fila principal em `/health/ready`). Assim o mesmo ambiente sobe com LocalStack ou SQS real trocando só o endpoint, e a URL nunca fica desatualizada em relação ao nome. Trade-off: cada uso resolve a URL de novo (uma chamada extra ao SQS por operação; em `/health/ready`, dentro do `READY_TIMEOUT_MS`).
 
