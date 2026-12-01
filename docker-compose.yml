@@ -31,6 +31,18 @@ services:
       timeout: 5s
       retries: 60
 
+  # One-shot: applies pending migrations, then exits. Every app replica waits for
+  # its successful exit, so replicas never race on schema creation.
+  migrate:
+    build: .
+    command: ["bun", "run", "migration:up"]
+    restart: "no"
+    environment:
+      DATABASE_URL: postgres://app:app@postgres:5432/wagering
+    depends_on:
+      postgres:
+        condition: service_healthy
+
   app:
     build: .
     environment:
@@ -43,6 +55,8 @@ services:
     ports:
       - "${APP_PORT:-3000}:3000"
     depends_on:
+      migrate:
+        condition: service_completed_successfully
       postgres:
         condition: service_healthy
       localstack:

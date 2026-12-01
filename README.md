@@ -754,7 +754,7 @@ Pré-requisitos: Bun 1.x e Docker (Compose v2).
 ```bash
 bun install
 cp .env.example .env            # opcional: portas do host (APP_PORT, POSTGRES_PORT, LOCALSTACK_PORT)
-docker compose up -d --build    # app + PostgreSQL + LocalStack (filas wager-transactions*.fifo criadas no init)
+docker compose up -d --build    # migrate (one-shot: aplica migrations e sai) + app + PostgreSQL + LocalStack (filas wager-transactions*.fifo criadas no init)
 curl localhost:3000/health/live
 curl localhost:3000/health/ready   # 200 só com PostgreSQL e SQS alcançáveis, senão 503
 ```
@@ -766,6 +766,8 @@ bun run migration:up
 bun run migration:down          # reverte a última; `bun run migration:down all` reverte tudo
 bun run migration:create <nome>
 ```
+
+Com Compose, as migrations rodam no serviço `migrate` (one-shot, `docker-compose.yml`); o `app` só sobe depois que ele termina com sucesso, então réplicas nunca disputam a criação do schema.
 
 Testes (integração contra containers reais, sem mocks):
 

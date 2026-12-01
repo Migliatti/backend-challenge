@@ -5,5 +5,5 @@ RUN bun install --frozen-lockfile --production
 COPY tsconfig.json ./
 COPY src ./src
 EXPOSE 3000
-# Apply pending migrations, then start the API.
-CMD ["sh", "-c", "bun run migration:up && bun run start"]
+# Migrations run in the one-shot `migrate` service (docker-compose.yml), not on boot.
+CMD ["bun", "run", "start"]
