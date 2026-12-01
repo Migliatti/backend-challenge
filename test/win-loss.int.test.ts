@@ -77,4 +77,17 @@ describe('POST /wagering/transactions (WIN/LOSS)', () => {
     const conflict = await submit({ ...b, money: { amount: '31.00', currency: 'BRL' } }, 'loss-' + b.externalTransactionId);
     expect(conflict.status).toBe(409);
   });
+
+  test('LOSS accepts 0.00 (moves no balance); WIN/BET/REFUND/ROLLBACK still require a positive amount', async () => {
+    const w = await newWallet('100.00');
+    const loss = body(w, 'LOSS', '0.00');
+    const res = await submit(loss, 'loss0-' + loss.externalTransactionId);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ status: 'PROCESSED', balance: { amount: '100.00' } });
+    for (const kind of ['BET', 'WIN', 'REFUND', 'ROLLBACK']) {
+      const b = { ...body(w, kind, '0.00'), referenceExternalTransactionId: loss.externalTransactionId };
+      const r = await submit(b, `zero-${kind}-` + b.externalTransactionId);
+      expect(r.status).toBe(400);
+    }
+  });
 });

@@ -26,7 +26,10 @@ export class AllowAllProviderIdentity implements ProviderIdentityPort {
   }
 }
 
-/** Applied to every business controller; health endpoints stay open. */
+/**
+ * Applied to the business endpoints (wallets, wagering, queries, reconciliation).
+ * Operational endpoints stay open: `/health/*` and `/metrics`.
+ */
 @Injectable()
 export class ProviderAuthGuard implements CanActivate {
   constructor(@Inject(PROVIDER_IDENTITY) private readonly identity: ProviderIdentityPort) {}

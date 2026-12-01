@@ -3,7 +3,7 @@ import {
   SendMessageCommand, type Message, type SQSClient,
 } from '@aws-sdk/client-sqs';
 import { FailureCode, OUTCOME_BY_FAILURE_CODE, OutcomeClass, WageringError } from '../domain/wagering/failure-code';
-import { classifyInfraError, parseTransaction, recordError, recordOutcome } from './wagering.controller';
+import { parseTransaction, recordError, recordOutcome } from './wagering.controller';
 import { log } from '../observability/logger';
 import { metrics } from '../observability/metrics';
 import type { WageringRepository } from './wagering.repository';
@@ -22,21 +22,26 @@ export interface ConsumerOptions {
 
 type Disposition = 'ack' | 'retry' | 'dlq';
 
-/** Business/terminal outcomes are acked; transient ones retried; anything else is permanent (DLQ). */
-function dispositionFor(err: unknown): Disposition {
-  const e = err instanceof WageringError ? err : classifyInfraError(err);
-  switch (OUTCOME_BY_FAILURE_CODE[e.code]) {
+/**
+ * Business/terminal outcomes are acked; invalid payloads go to the DLQ (permanent).
+ * Transient and unclassified errors are retried up to `maxAttempts`, then DLQ'd.
+ */
+export function dispositionFor(err: unknown): Disposition {
+  if (err instanceof SyntaxError) return 'dlq'; // malformed JSON never becomes valid
+  if (!(err instanceof WageringError)) return 'retry';
+  switch (OUTCOME_BY_FAILURE_CODE[err.code]) {
     case OutcomeClass.TransientFailure: return 'retry';
     case OutcomeClass.NotFound:
     case OutcomeClass.IdempotencyConflict:
-    case OutcomeClass.BusinessRejection: return 'ack';
+    case OutcomeClass.BusinessRejection:
+    case OutcomeClass.PermanentFailure: return 'ack'; // persisted as REJECTED/FAILED
     default: return 'dlq';
   }
 }
 
 /**
  * Consumes `WagerTransactionRequested` messages through the same use case as
- * HTTP (`parseTransaction` + `WageringRepository.submitBet`). The inbox row is
+ * HTTP (`parseTransaction` + `WageringRepository.submitTransaction`). The inbox row is
  * written inside that SQL transaction; the message is deleted only after commit.
  */
 export class WagerTransactionConsumer {
@@ -49,7 +54,7 @@ export class WagerTransactionConsumer {
   private readonly inFlight = new Set<Promise<void>>();
 
   constructor(
-    private readonly repo: Pick<WageringRepository, 'submitBet'>,
+    private readonly repo: Pick<WageringRepository, 'submitTransaction'>,
     private readonly sqs: SQSClient,
     private readonly opts: ConsumerOptions,
   ) {
@@ -106,17 +111,15 @@ export class WagerTransactionConsumer {
   private async handle(m: Message, queue: string, dlq: string): Promise<void> {
     let disposition: Disposition = 'ack';
     try {
-      const envelope = JSON.parse(m.Body ?? '') as { messageId?: unknown; data?: Record<string, unknown> };
-      if (typeof envelope.messageId !== 'string' || !envelope.messageId)
-        throw new WageringError(FailureCode.InvalidPayload, 'messageId is required');
+      const envelope = parseEnvelope(m.Body);
       const key = envelope.data?.idempotencyKey;
       const tx = parseTransaction(typeof key === 'string' ? key : undefined, envelope.data);
       const started = performance.now();
-      const r = await this.repo.submitBet(tx, new Date(), { consumerName: CONSUMER_NAME, messageId: envelope.messageId });
+      const r = await this.repo.submitTransaction(tx, new Date(), { consumerName: CONSUMER_NAME, messageId: envelope.messageId });
       recordOutcome(r, tx, { correlationId: typeof key === 'string' ? key : undefined, messageId: envelope.messageId }, started);
     } catch (err) {
       recordError(err, { messageId: m.MessageId });
-      disposition = err instanceof SyntaxError ? 'dlq' : dispositionFor(err);
+      disposition = dispositionFor(err);
     }
 
     const attempt = Number(m.Attributes?.ApproximateReceiveCount ?? 1);
@@ -141,4 +144,25 @@ export class WagerTransactionConsumer {
     }
     await this.sqs.send(new DeleteMessageCommand({ QueueUrl: queue, ReceiptHandle: m.ReceiptHandle! }));
   }
+}
+
+interface Envelope {
+  messageId: string;
+  type: 'WagerTransactionRequested';
+  occurredAt: string;
+  data?: Record<string, unknown>;
+}
+
+const ISO_DATE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/;
+
+/** README section 10 envelope; anything else is a permanent INVALID_PAYLOAD (DLQ). */
+export function parseEnvelope(body: string | undefined): Envelope {
+  const e = JSON.parse(body ?? '') as Partial<Record<keyof Envelope, unknown>> | null;
+  const invalid = (msg: string) => new WageringError(FailureCode.InvalidPayload, msg);
+  if (typeof e !== 'object' || e === null) throw invalid('envelope must be an object');
+  if (typeof e.messageId !== 'string' || !e.messageId) throw invalid('messageId is required');
+  if (e.type !== 'WagerTransactionRequested') throw invalid('type must be WagerTransactionRequested');
+  if (typeof e.occurredAt !== 'string' || !ISO_DATE.test(e.occurredAt) || Number.isNaN(Date.parse(e.occurredAt)))
+    throw invalid('occurredAt must be an ISO-8601 date');
+  return e as Envelope;
 }

@@ -36,7 +36,7 @@ afterAll(async () => {
   await assertLedgerInvariant();
 });
 
-type Submitter = Pick<WageringRepository, 'submitBet'>;
+type Submitter = Pick<WageringRepository, 'submitTransaction'>;
 const sql = (q: string, p: unknown[] = []) => orm.em.getConnection().execute(q, p);
 const repo = () => new WageringRepository(orm);
 
@@ -133,9 +133,9 @@ describe('SQS consumer with inbox', () => {
     let calls = 0;
     const real = repo();
     const flaky: Submitter = {
-      submitBet: async (tx, now, inbox) => {
+      submitTransaction: async (tx, now, inbox) => {
         if (tx.idempotencyKey === msg.data.idempotencyKey && calls++ < 2) throw new WageringError(FailureCode.TransientFailure, 'db hiccup');
-        return real.submitBet(tx, now, inbox);
+        return real.submitTransaction(tx, now, inbox);
       },
     };
     await send(msg, w.walletId);
@@ -148,9 +148,9 @@ describe('SQS consumer with inbox', () => {
     const w = await createTestWallet(app);
     const msg = message(w);
     const down: Submitter = {
-      submitBet: async (tx, now, inbox) => {
+      submitTransaction: async (tx, now, inbox) => {
         if (tx.idempotencyKey === msg.data.idempotencyKey) throw new WageringError(FailureCode.TransientFailure, 'db down');
-        return repo().submitBet(tx, now, inbox);
+        return repo().submitTransaction(tx, now, inbox);
       },
     };
     await send(msg, w.walletId);
@@ -170,6 +170,52 @@ describe('SQS consumer with inbox', () => {
     expect(await balance(w.walletId)).toBe('10000');
   });
 
+  test('envelope with wrong type or non-ISO occurredAt goes to the DLQ without effects', async () => {
+    const w = await createTestWallet(app);
+    const token = `bad-envelope-${randomUUID()}`;
+    const badType = { ...message(w), messageId: `${token}-type`, type: 'SomethingElse' };
+    const badDate = { ...message(w), messageId: `${token}-date`, occurredAt: 'yesterday' };
+    await send(badType, w.walletId);
+    await send(badDate, w.walletId);
+    const c = consumer();
+    for (let i = 0; i < 3; i++) await c.pollOnce();
+    expect(await takeFromDlq(token)).toHaveLength(2);
+    expect(await balance(w.walletId)).toBe('10000');
+  }, 20_000);
+
+  test('unclassified errors are retried (not dead-lettered on first receive) and then succeed', async () => {
+    const w = await createTestWallet(app);
+    const msg = message(w);
+    let calls = 0;
+    const real = repo();
+    const weird: Submitter = {
+      submitTransaction: async (tx, now, inbox) => {
+        if (tx.idempotencyKey === msg.data.idempotencyKey && calls++ < 1) throw new Error('something unexpected');
+        return real.submitTransaction(tx, now, inbox);
+      },
+    };
+    await send(msg, w.walletId);
+    await drain(consumer(weird, { backoffBaseMs: 0 }), inboxed(msg.messageId), 30);
+    expect(calls).toBe(2);
+    expect(await balance(w.walletId)).toBe('9000');
+    expect(await takeFromDlq(msg.messageId)).toEqual([]);
+  });
+
+  test('unclassified errors beyond the attempt limit go to the DLQ', async () => {
+    const w = await createTestWallet(app);
+    const msg = message(w);
+    const broken: Submitter = {
+      submitTransaction: async (tx, now, inbox) => {
+        if (tx.idempotencyKey === msg.data.idempotencyKey) throw new Error('still unexpected');
+        return repo().submitTransaction(tx, now, inbox);
+      },
+    };
+    await send(msg, w.walletId);
+    const c = consumer(broken, { backoffBaseMs: 0, maxAttempts: 2 });
+    for (let i = 0; i < 6; i++) await c.pollOnce();
+    expect(await takeFromDlq(msg.messageId)).toHaveLength(1);
+  });
+
   test('stop() finishes the in-flight message and releases unstarted ones', async () => {
     const w = await createTestWallet(app);
     const a = message(w);
@@ -179,9 +225,9 @@ describe('SQS consumer with inbox', () => {
     const gate = new Promise<void>((r) => { release = r; });
     let started = 0;
     const slow: Submitter = {
-      submitBet: async (tx, now, inbox) => {
-        if (![a, b].some((m) => m.data.idempotencyKey === tx.idempotencyKey)) return real.submitBet(tx, now, inbox);
-        started++; await gate; return real.submitBet(tx, now, inbox); },
+      submitTransaction: async (tx, now, inbox) => {
+        if (![a, b].some((m) => m.data.idempotencyKey === tx.idempotencyKey)) return real.submitTransaction(tx, now, inbox);
+        started++; await gate; return real.submitTransaction(tx, now, inbox); },
     };
     await send(a, randomUUID());
     await send(b, randomUUID());

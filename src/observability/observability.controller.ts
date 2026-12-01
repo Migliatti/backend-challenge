@@ -1,6 +1,5 @@
-import { UseGuards } from '@nestjs/common';
 import { ProviderAuthGuard } from '../auth/provider-auth.guard';
-import { Controller, Get, HttpCode, HttpException, Param, Post } from '@nestjs/common';
+import { Controller, Get, HttpCode, HttpException, Param, Post, UseGuards } from '@nestjs/common';
 import { MikroORM } from '@mikro-orm/postgresql';
 import { FailureCode, WageringError } from '../domain/wagering/failure-code';
 import { log } from './logger';
@@ -14,7 +13,7 @@ const money = (c: bigint, currency: string) => {
   return { amount: `${sign}${a / 100n}.${(a % 100n).toString().padStart(2, '0')}`, currency };
 };
 
-@UseGuards(ProviderAuthGuard)
+/** `/metrics` is operational (scraped like health) and not behind provider auth; reconciliation is. */
 @Controller()
 export class ObservabilityController {
   constructor(private readonly orm: MikroORM) {}
@@ -24,6 +23,7 @@ export class ObservabilityController {
    * ledger (sum of credits minus debits). Read-only: divergences are logged,
    * counted and reported, never corrected.
    */
+  @UseGuards(ProviderAuthGuard)
   @Post('wallets/:walletId/reconciliation')
   @HttpCode(200)
   async reconcile(@Param('walletId') walletId: string) {

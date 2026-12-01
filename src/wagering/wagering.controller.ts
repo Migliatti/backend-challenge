@@ -1,6 +1,5 @@
-import { UseGuards } from '@nestjs/common';
 import { ProviderAuthGuard } from '../auth/provider-auth.guard';
-import { Body, Controller, Headers, HttpException, Post, Res } from '@nestjs/common';
+import { Body, Controller, Headers, HttpException, Post, Res, UseGuards } from '@nestjs/common';
 import type { Response } from 'express';
 import { randomUUID } from 'node:crypto';
 import { InvalidMoneyError, Money } from '../domain/money/money';
@@ -12,6 +11,7 @@ import { payloadHash } from '../domain/wagering/payload-hash';
 import { log } from '../observability/logger';
 import { isLockConflict, metrics } from '../observability/metrics';
 import { WageringRepository, type SubmissionResult } from './wagering.repository';
+import { classifyInfraError } from './infra-error';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SUPPORTED_KINDS = new Set<string>([
@@ -43,7 +43,7 @@ export class WageringController {
     const started = performance.now();
     try {
       const tx = parseTransaction(key, body);
-      const result = await this.repo.submitBet(tx, new Date());
+      const result = await this.repo.submitTransaction(tx, new Date());
       recordOutcome(result, tx, { correlationId: key }, started);
       res.status(HTTP_STATUS_BY_TX_STATUS[result.status]);
       return view(result);
@@ -90,17 +90,7 @@ function toHttp(err: unknown): HttpException {
   return new HttpException({ failureCode: e.code, message: e.message }, e.httpStatus);
 }
 
-/** Connection/serialization/lock problems are transient (503); anything else is a permanent 500. */
-export function classifyInfraError(err: unknown): WageringError {
-  const code = (err as { code?: string })?.code ?? '';
-  const transient =
-    /^(08|53|57P|40001|40P01|55P03)/.test(code) ||
-    ['ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT'].includes(code) ||
-    /timeout|connect/i.test((err as Error)?.message ?? '');
-  return transient
-    ? new WageringError(FailureCode.TransientFailure, 'Temporary infrastructure failure; retry with the same Idempotency-Key')
-    : new WageringError(FailureCode.InternalError, 'Internal error');
-}
+export { classifyInfraError };
 
 export function parseTransaction(key: string | undefined, body: unknown): WagerTransaction {
   const invalid = (msg: string) => new WageringError(FailureCode.InvalidPayload, msg);
@@ -129,7 +119,8 @@ export function parseTransaction(key: string | undefined, body: unknown): WagerT
     if (err instanceof InvalidMoneyError) throw invalid(err.message);
     throw err;
   }
-  if (money.isZero()) throw invalid('money must be positive');
+  // LOSS moves no balance (README section 7), so 0.00 is a valid amount; every other kind must be positive.
+  if (money.isZero() && kind !== WagerTransactionKind.Loss) throw invalid('money must be positive');
 
   let referenceExternalTransactionId: string | undefined;
   if (REFERENCE_KINDS.has(kind)) referenceExternalTransactionId = str('referenceExternalTransactionId');

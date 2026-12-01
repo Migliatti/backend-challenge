@@ -12,7 +12,7 @@ import { WageringController } from './wagering/wagering.controller';
 import { WageringRepository } from './wagering/wagering.repository';
 import { OutboxWorker } from './outbox/outbox.worker';
 import { WagerConsumerWorker } from './wagering/wagering.consumer.worker';
-import { PendingReferenceWorker } from './wagering/pending-reference.reprocessor';
+import { PendingReferenceWorker } from './wagering/pending-reference.worker';
 import { QueriesController } from './queries/queries.controller';
 import { QueriesRepository } from './queries/queries.repository';
 import { ObservabilityController } from './observability/observability.controller';

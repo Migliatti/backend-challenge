@@ -16,7 +16,7 @@ Decisões, trade-offs e limitações do wagering processor, descritos como estã
 
 ## Estratégia transacional e de lock
 
-Cada submissão (`WageringRepository.submitBet`, usado por HTTP e SQS) roda numa única transação SQL:
+Cada submissão (`WageringRepository.submitTransaction`, usado por HTTP e SQS) roda numa única transação SQL:
 
 1. `select * from wallets where id = ? for update` — **lock pessimista por wallet**. Serializa todos os escritores do ledger daquela wallet (HTTP, consumidor SQS, reprocessador de pendentes); wallets distintas não competem.
 2. (SQS) insert no inbox; insert da transação com `ON CONFLICT DO NOTHING` (idempotência).
@@ -24,7 +24,9 @@ Cada submissão (`WageringRepository.submitBet`, usado por HTTP e SQS) roda numa
 4. `update wallets ... where id = ? and version = ?` — **checagem de versão** como cinto-e-suspensório: sob o lock nunca deveria falhar; se falhar vira `TRANSIENT_FAILURE` (503) e a transação inteira é desfeita.
 5. Eventos inseridos no outbox na mesma transação.
 
-Trade-off: lock pessimista dá throughput limitado por wallet (uma escrita por vez), mas elimina retries otimistas e garante saldo nunca negativo (também há `check (balance_cents >= 0)`). Lock/serialização/deadlock (`55P03`, `40001`, `40P01`) e falhas de conexão são classificados como transitórios (`classifyInfraError`).
+Os passos 1, 3 e 4 (lock + rehidratação da wallet, `loadReference`, `persistOutcome` = status + ledger + update versionado da wallet) vivem em `src/wagering/wager-persistence.ts` e são compartilhados pelos dois escritores do ledger: `WageringRepository` e `PendingReferenceReprocessor` (agendado por `PendingReferenceWorker`, em `pending-reference.worker.ts`). Ambos usam o mesmo update `where id = ? and version = ?`.
+
+Trade-off: lock pessimista dá throughput limitado por wallet (uma escrita por vez), mas elimina retries otimistas e garante saldo nunca negativo (também há `check (balance_cents >= 0)`). Lock/serialização/deadlock (`55P03`, `40001`, `40P01`) e falhas de conexão são classificados como transitórios (`classifyInfraError`, `src/wagering/infra-error.ts`). Indisponibilidade temporária de Postgres/SQS é coberta por `test/outage.int.test.ts` (para o container e volta: 503 + `ready=503`, depois processamento retomado e invariante mantido; outbox re-tenta e publica).
 
 ## Ledger
 
@@ -37,9 +39,10 @@ Trade-off: lock pessimista dá throughput limitado por wallet (uma escrita por v
 `WagerTransaction` (`src/domain/wallet/wager-transaction.ts`): `PENDING | PENDING_REFERENCE -> PROCESSED | REJECTED | FAILED`; `PENDING -> PENDING_REFERENCE`. Estados terminais não mudam (`assertNotTerminal`). `OPENING` é interno (provider `internal`, um por wallet) e não pode ser submetido.
 
 - BET debita; WIN credita; LOSS não move saldo (registro de rodada).
+- **Valor**: BET/WIN/REFUND/ROLLBACK exigem `amount > 0`; LOSS aceita `0.00` (não move saldo, README §7). Valores negativos são sempre `INVALID_PAYLOAD`.
 - REFUND referencia BET; ROLLBACK referencia BET, WIN ou REFUND. Referência precisa estar `PROCESSED`, com mesmo provider/player/wallet/round e mesmo valor (sem reversão parcial).
 - **Reversão única**: índice único parcial `(reference_transaction_id, kind) where status='PROCESSED' and kind in ('REFUND','ROLLBACK')`. A checagem de domínio (`ALREADY_REVERSED`) roda sob o lock; o índice é o backstop.
-- `FAILED` existe no modelo, mas hoje nenhum caminho persiste `FAILED`: erros inesperados desfazem a transação SQL e retornam 500 sem gravar nada.
+- **`FAILED`** (README §6.3, erro permanente de infraestrutura): um erro não classificado como transitório nem de domínio desfaz a transação SQL de processamento; em seguida, numa **transação separada**, a transação é gravada como `FAILED` com `failureCode = INTERNAL_ERROR`, `processed_at` e o saldo corrente (sem lançamento, sem mudança de saldo). É terminal e auditável: o replay com a mesma chave devolve o mesmo `FAILED` (500). Se a própria gravação falhar, o erro original sobe (500 sem registro). Erros transitórios (503) nunca viram `FAILED`.
 
 ## failureCodes e mapa HTTP
 
@@ -53,7 +56,7 @@ Fonte única: `src/domain/wagering/failure-code.ts` (`OUTCOME_BY_FAILURE_CODE` +
 | NOT_FOUND | 404 | `WALLET_NOT_FOUND`, `TRANSACTION_NOT_FOUND` | não |
 | IDEMPOTENCY_CONFLICT | 409 | `IDEMPOTENCY_CONFLICT` | não |
 | BUSINESS_REJECTION | 422 | `INSUFFICIENT_FUNDS`, `CURRENCY_MISMATCH`, `PLAYER_WALLET_MISMATCH`, `REFERENCE_MISMATCH`, `INVALID_REFERENCE_KIND`, `REFERENCE_NOT_PROCESSED`, `REFERENCE_AMOUNT_MISMATCH`, `ALREADY_REVERSED`, `REVERSAL_INSUFFICIENT_FUNDS`, `REFERENCE_NOT_FOUND` | sim (`REJECTED`) |
-| PERMANENT_FAILURE | 500 | `INTERNAL_ERROR` | não |
+| PERMANENT_FAILURE | 500 | `INTERNAL_ERROR` | sim (`FAILED`), em transação separada após o rollback |
 | TRANSIENT_FAILURE | 503 | `TRANSIENT_FAILURE` | não — reenviar com a mesma chave é seguro |
 
 Rejeições de negócio são persistidas e o replay devolve o mesmo 422.
@@ -75,15 +78,16 @@ Eventos de integração entram em `outbox_messages` na mesma transação da muda
 
 ## Consumidor SQS, inbox e DLQ
 
-- Fila FIFO; cada mensagem passa por `parseTransaction` + `submitBet` (mesmas validações de domínio do HTTP).
+- Fila FIFO; cada mensagem passa por `parseEnvelope` + `parseTransaction` + `submitTransaction` (mesmas validações de domínio do HTTP).
+- **Envelope** (README §10): `messageId` não vazio, `type === "WagerTransactionRequested"` e `occurredAt` ISO-8601 válido; caso contrário `INVALID_PAYLOAD` → DLQ (permanente).
 - **Inbox** `(consumer_name, message_id)` inserido na mesma transação dos efeitos: redelivery é detectado e não reaplica.
-- Disposição: resultados de negócio/terminais → ack; transitórios → retry com backoff (`base * 2^(n-1)`, máx. 15 min) até `maxAttempts` (5); JSON inválido e erros permanentes → DLQ.
+- Disposição (`dispositionFor`): resultados de negócio/terminais (`REJECTED`, `FAILED`, 404, 409) → ack; `TRANSIENT_FAILURE` **e erros não classificados** → retry com backoff (`base * 2^(n-1)`, máx. 15 min) até `maxAttempts` (5), depois DLQ; JSON malformado e payload/envelope inválido → DLQ na hora.
 
 ## Autenticação
 
 Decisão: **não integrar IdP** neste timebox (auth não pontua, README §2). O ponto de extensão está explícito em `src/auth/provider-auth.guard.ts`:
 
-- `ProviderIdentityPort.authenticate(headers) -> ProviderPrincipal | null` e `ProviderAuthGuard` (401 quando `null`), aplicado com `@UseGuards` nos controllers de wallets, wagering, queries e observability. **Health (`/health/live`, `/health/ready`) fica sem guard.**
+- `ProviderIdentityPort.authenticate(headers) -> ProviderPrincipal | null` e `ProviderAuthGuard` (401 quando `null`), aplicado com `@UseGuards` nos controllers de wallets, wagering e queries, e por rota em `POST /wallets/:walletId/reconciliation`. **Endpoints operacionais ficam sem guard: `/health/live`, `/health/ready` e `/metrics`.**
 - Adapter atual: `AllowAllProviderIdentity` (no-op, `providerIds: '*'`), registrado em `app.factory.ts` sob `PROVIDER_IDENTITY`.
 - Desenho que adotaria: Keycloak/Zitadel no compose, client-credentials por provider; adapter que valida o JWT via JWKS (issuer, audience, expiração) e mapeia uma claim para `providerIds`; o controller rejeitaria (403) quando `providerId` do payload não estiver em `principal.providerIds`.
 - Mensagens SQS são canal interno confiável (sem guard), mas o `providerId` da mensagem passa pelas mesmas validações de domínio (formato, unicidade `(provider, externalId)`, referência com mesmo provider, player/wallet coerentes).
@@ -97,9 +101,6 @@ Decisão: **não integrar IdP** neste timebox (auth não pontua, README §2). O 
 ## Limitações e dívida técnica
 
 - **Métricas em memória por instância** (`Metrics` com `Map`): somem no restart e não agregam entre réplicas; o caminho natural é Prometheus/OpenTelemetry.
-- **Duplicação**: `src/wagering/pending-reference.reprocessor.ts` repete ~40 linhas de `wagering.repository.ts` (`toCents`/`fromCents`, rehidratação da wallet, update de transação/ledger/wallet/outbox). Deveria virar um único "apply under lock" compartilhado.
-- **Nome `submitBet`**: processa todos os kinds (BET, WIN, LOSS, REFUND, ROLLBACK); deveria ser `submit`.
-- `FAILED` não é persistido por nenhum caminho (ver acima).
 - Throughput por wallet limitado pelo lock pessimista; hot wallets serializam.
 - Outbox e SQS são at-least-once; não há exactly-once ponta a ponta.
 - Autenticação é no-op (ver seção acima).
