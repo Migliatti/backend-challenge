@@ -67,7 +67,7 @@ Rejeições de negócio são persistidas e o replay devolve o mesmo 422.
 
 ## Idempotência e hash do payload
 
-- `Idempotency-Key` obrigatório; índice único no banco (não em memória), mais unique `(provider_id, external_transaction_id)`.
+- `Idempotency-Key` obrigatório; índice único `(provider_id, idempotency_key)` no banco (não em memória), mais unique `(provider_id, external_transaction_id)`. A chave é escopada por provider (`Migration20261201130000_idempotency_per_provider`): a mesma chave enviada por outro provider é uma submissão independente, não replay nem conflito.
 - `payloadHash` v1 (`src/domain/wagering/payload-hash.ts`): `sha256:` + SHA-256 do JSON canônico dos campos de negócio (chaves ordenadas recursivamente, sem espaços, `undefined` omitido, Money normalizado — `"25"` e `"25.00"` têm o mesmo hash). A chave e metadados de transporte não entram no hash.
 - Duplicata: o insert com `ON CONFLICT DO NOTHING` não retorna linha; fora da transação, `resolveDuplicate` busca a original. Mesma chave + mesmo hash → replay com o status/saldo originais (`result_balance_cents` gravado), `idempotentReplay: true`. Chave ou `externalTransactionId` iguais com payload diferente → 409.
 - **503 "original still in flight"**: se a linha original existe mas ainda não tem `result_balance_cents` (caso de corrida residual), responde `TRANSIENT_FAILURE` em vez de inventar um resultado; o cliente reenvia.

@@ -30,7 +30,7 @@ export interface InboxReceipt {
 /**
  * Atomic processing of a submitted wager transaction (BET, WIN, LOSS, REFUND,
  * ROLLBACK) under the wallet row lock. Idempotency is enforced by the unique
- * index on idempotency_key (+ provider/external unique): the insert uses
+ * index on (provider_id, idempotency_key) (+ provider/external unique): the insert uses
  * ON CONFLICT DO NOTHING, so a concurrent duplicate blocks on the index until
  * the first commits, then falls through to the replay/conflict lookup.
  * A permanent (non-transient, unclassified) error rolls the work back and is
@@ -147,9 +147,10 @@ export class WageringRepository {
 
   private async resolveDuplicate(tx: WagerTransaction): Promise<SubmissionResult> {
     const [row] = (await this.orm.em.getConnection().execute(
-      `select * from wager_transactions where idempotency_key = ? or (provider_id = ? and external_transaction_id = ?)
+      `select * from wager_transactions
+       where (provider_id = ? and idempotency_key = ?) or (provider_id = ? and external_transaction_id = ?)
        order by (idempotency_key = ?) desc limit 1`,
-      [tx.idempotencyKey, tx.providerId, tx.externalTransactionId, tx.idempotencyKey],
+      [tx.providerId, tx.idempotencyKey, tx.providerId, tx.externalTransactionId, tx.idempotencyKey],
     )) as WagerTransactionRow[];
     if (!row) throw new WageringError(FailureCode.TransientFailure, 'Duplicate vanished; retry');
     if (row.idempotency_key !== tx.idempotencyKey || row.payload_hash !== tx.payloadHash)
