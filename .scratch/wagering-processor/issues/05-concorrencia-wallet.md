@@ -4,11 +4,11 @@
 
 **Blocked by:** 04
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Saldo 100.00, duas BETs de 80.00 simultâneas → uma PROCESSED, uma REJECTED, saldo 20.00, um único DEBIT
-- [ ] Mesma aposta enviada 50× em paralelo → um único débito
-- [ ] Wallets distintas processadas em paralelo sem se bloquear
-- [ ] Teste com ≥ 3 processos/instâncias reais
-- [ ] `version` incrementa só quando o saldo muda
-- [ ] Invariante `saldo == ledger` verificada ao final
+- [x] Saldo 100.00, duas BETs de 80.00 simultâneas → uma PROCESSED, uma REJECTED, saldo 20.00, um único DEBIT
+- [x] Mesma aposta enviada 50× em paralelo → um único débito
+- [x] Wallets distintas processadas em paralelo sem se bloquear
+- [x] Teste com ≥ 3 processos/instâncias reais
+- [x] `version` incrementa só quando o saldo muda
+- [x] Invariante `saldo == ledger` verificada ao final
