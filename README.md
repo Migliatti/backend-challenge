@@ -857,7 +857,7 @@ bun run test:load -- --replicas-api=2 --rate=300   # parâmetros sobrescrevem os
 | Parâmetro | Padrão | Significado |
 |---|---|---|
 | `--replicas-api`, `--replicas-consumer`, `--replicas-outbox`, `--replicas-pending` | `3` | réplicas de cada papel |
-| `--warmup` | `30` | segundos de aquecimento por cenário, descartados das medições |
+| `--warmup` | `30` | segundos de aquecimento **de cada cenário**, descartados das medições (o aquecimento não acontece só uma vez no início do run: cada cenário começa com o seu) |
 | `--duration` | `120` | segundos medidos por cenário |
 | `--rate` | `200` | operações/s alvo nos cenários HTTP (`distributed`, `hot`, `mixed`) |
 | `--sqs-rate` | `50` | mensagens/s alvo no cenário `sqs` |
@@ -876,7 +876,7 @@ Os cenários:
 - `mixed`: BET, WIN, LOSS, REFUND e ROLLBACK, com replays, conflitos de Idempotency Key (409), reversões enviadas antes da referência (`PENDING_REFERENCE`) e BETs sem saldo de propósito (422).
 - `sqs`: mensagens `WagerTransactionRequested` na fila `wager-transactions.fifo`; mede o tempo até a transação ficar terminal, a profundidade da fila e a DLQ.
 
-Cada cenário mede throughput, latências p50/p95/p99 por tipo de operação, classes de resultado (sucesso, rejeição de negócio, 409, 503, 500, erro de rede, inesperado), deltas de `/metrics` somados entre réplicas (conflitos de lock, duplicatas, erros), lag e tempo de drenagem da outbox, e atividade do Postgres. Ao fim, consultas SQL conferem as invariantes nas wallets do próprio run: saldo igual ao ledger, nenhum lançamento duplicado por transação, nenhum saldo negativo, outbox drenada, todo evento terminal presente, nenhuma transação em aberto, uma transação por Idempotency Key, e uma reconciliação amostrada consistente. Mensagens SQS precisam ter chegado a estado terminal.
+Cada cenário mede throughput, latências p50/p95/p99 por tipo de operação, classes de resultado (sucesso, rejeição de negócio, 409, 503, 500, erro de rede, inesperado), deltas de `/metrics` somados entre todas as réplicas de todos os papéis (conflitos de lock, duplicatas, erros), lag da outbox (máximo e ao fim da carga), tempo de drenagem da outbox, e atividade do Postgres. O tempo de espera por lock não é medido: o Spec 6 expõe só o contador de conflitos, sem histograma nem timer de espera, então o relatório traz conflitos e conexões esperando por lock. Ao fim, consultas SQL conferem as invariantes nas wallets do próprio run: saldo igual ao ledger, nenhum lançamento duplicado por transação, nenhum saldo negativo, outbox drenada, eventos presentes (cada transação `PROCESSED` tem seu `WagerTransactionProcessed`, cada `REJECTED` tem seu `WagerTransactionRejected`, e cada `PROCESSED` que moveu dinheiro tem um `WalletBalanceChanged`; `FAILED` não gera evento hoje e não é exigido), nenhuma transação em aberto, uma transação por Idempotency Key, e uma reconciliação amostrada consistente. Mensagens SQS precisam ter chegado a estado terminal. As invariantes das histórias 18 a 21 do issue #7 são as de saldo/ledger, duplicatas e saldo negativo (18 e 19), outbox e eventos (20) e reconciliação (21); as demais são extras. A verificação de respostas inesperadas (400/404) é informativa: aparece no relatório, mas não altera o código de saída.
 
 O processo sai com `0` se todas as invariantes valerem e com `1` se alguma falhar, independentemente dos números de desempenho. Os ids gerados seguem a seed, mas os tempos dependem da máquina.
 

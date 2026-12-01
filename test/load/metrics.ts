@@ -1,11 +1,43 @@
 /** One scrape of Prometheus text: `name{labels}` -> value (see `scrapeMetrics` in test/harness.ts). */
 export type MetricSamples = Map<string, number>;
 
-/** Adds the samples of several instances key by key (each replica exports its own counters). */
-export function mergeSamples(list: readonly MetricSamples[]): MetricSamples {
+/**
+ * Gauges that the app computes from the database at scrape time (MetricsController). Every replica
+ * reports the same database state, so they are read once instead of being summed.
+ */
+export const DATABASE_GAUGES: readonly string[] = ['outbox_lag_ms', 'outbox_pending'];
+
+const nameOf = (key: string): string => key.split('{')[0]!;
+
+/**
+ * One view of the whole system from one scrape per replica (every role, not only the API).
+ * Process counters are summed over the replicas, key by key. Database gauges take the first
+ * replica's value: summing them would count the same backlog once per replica.
+ */
+export function aggregateReplicas(perReplica: readonly MetricSamples[]): MetricSamples {
   const out: MetricSamples = new Map();
-  for (const samples of list) {
-    for (const [key, value] of samples) out.set(key, (out.get(key) ?? 0) + value);
+  for (const samples of perReplica) {
+    for (const [key, value] of samples) {
+      if (DATABASE_GAUGES.includes(nameOf(key))) {
+        if (!out.has(key)) out.set(key, value);
+      } else {
+        out.set(key, (out.get(key) ?? 0) + value);
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * Change of each listed counter between two aggregated snapshots, per series. Series that did
+ * not move are left out; a series absent from `before` counts from zero.
+ */
+export function counterDeltas(before: MetricSamples, after: MetricSamples, counters: readonly string[]): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const [key, value] of after) {
+    if (!counters.includes(nameOf(key))) continue;
+    const delta = value - (before.get(key) ?? 0);
+    if (delta !== 0) out[key] = delta;
   }
   return out;
 }

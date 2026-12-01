@@ -6,31 +6,47 @@ import {
   GetQueueAttributesCommand, GetQueueUrlCommand, SendMessageCommand, SQSClient,
 } from '@aws-sdk/client-sqs';
 import { MikroORM } from '@mikro-orm/postgresql';
-import { ROLES, type AppConfig, type Role } from '../../src/config';
+import { ROLES, type AppConfig } from '../../src/config';
 import { ormConfig } from '../../src/infrastructure/database/mikro-orm.config';
 import { scrapeMetrics } from '../harness';
 import { spawnRoles, stopAll, type RoleProcess } from '../processes';
-import { mergeSamples, sumOf, type MetricSamples } from './metrics';
+import { aggregateReplicas, counterDeltas, sumOf, type MetricSamples } from './metrics';
 import { classify, OUTCOMES, type Outcome } from './outcome';
 import { openLoop, type Clock, type DispatchTick } from './schedule';
 import {
   createOperations, CURRENCY, walletSpecs, type HttpOperation, type LoadWallet, type Operation,
   type OperationSource, type SqsOperation,
 } from './scenarios';
-import { evaluateInvariants, type Check, type InvariantFacts } from './invariants';
+import { evaluateInvariants, failingChecks, type Check, type InvariantFacts } from './invariants';
+import { databaseFacts, openTransactions, postgresActivity, unpublishedOutbox, type RunScope, type SqlRows } from './invariant-queries';
 import { renderReport, type EnvironmentInfo, type RunReport, type ScenarioReport, type SqsReport } from './report';
 import { rngFrom, shuffle } from './random';
 import { summarize, type Summary } from './stats';
+import { TERMINAL_STATUSES } from './statuses';
 import type { LoadOptions, ScenarioName } from './options';
 
 const ROOT = fileURLToPath(new URL('../..', import.meta.url));
-const TERMINAL = new Set(['PROCESSED', 'REJECTED', 'FAILED']);
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-/** Counters reported as deltas over each measurement window (summed over replicas). */
+/** Counters reported as deltas over each measurement window (summed over every replica). */
 const COUNTERS = [
   'wager_transactions_total', 'wager_duplicates_total', 'wager_errors_total', 'wager_lock_conflicts_total',
   'sqs_retries_total', 'sqs_dlq_total', 'outbox_published_total', 'pending_reference_retries_total',
 ];
+
+/**
+ * What differs between scenarios: how their operations reach the system and at what target rate.
+ * `queued` scenarios (SQS) are also followed until each message's transaction is terminal.
+ */
+interface ScenarioDescriptor {
+  transport: 'http' | 'sqs';
+  rate: (options: LoadOptions) => number;
+}
+
+const DESCRIPTORS: Record<ScenarioName, ScenarioDescriptor> = {
+  distributed: { transport: 'http', rate: (o) => o.rate },
+  hot: { transport: 'http', rate: (o) => o.rate },
+  mixed: { transport: 'http', rate: (o) => o.rate },
+  sqs: { transport: 'sqs', rate: (o) => o.sqsRate },
+};
 
 const clock: Clock = { now: () => performance.now(), sleep: (ms) => Bun.sleep(ms) };
 const sleep = (ms: number) => Bun.sleep(ms);
@@ -94,13 +110,37 @@ export async function runLoad(config: AppConfig, options: LoadOptions): Promise<
         finishedAt: new Date().toISOString(),
       };
       const reportPath = writeReport(options.reportDir, startedAt, report);
-      return { passed: checks.every((c) => c.passed), checks, reportPath, report };
+      return { passed: failingChecks(checks).length === 0, checks, reportPath, report };
     } finally {
       await stopAll('SIGTERM');
     }
   } finally {
     await orm.close(true);
     sqs.destroy();
+  }
+}
+
+/** Runs `work` now and then every `ms` milliseconds, until the returned `stop` is awaited. */
+function every(ms: number, work: () => Promise<void>): () => Promise<void> {
+  let stopped = false;
+  const loop = (async () => {
+    while (!stopped) {
+      await work();
+      await sleep(ms);
+    }
+  })();
+  return async () => {
+    stopped = true;
+    await loop;
+  };
+}
+
+/** Best-effort sampling: a failed read leaves the previous maximum in place, and the verdict never depends on it. */
+async function sampleBestEffort(read: () => Promise<void>): Promise<void> {
+  try {
+    await read();
+  } catch {
+    // sampling is best effort
   }
 }
 
@@ -133,30 +173,20 @@ async function readEnvironment(orm: MikroORM, startedAt: Date): Promise<Environm
   };
 }
 
-function counterDeltas(before: MetricSamples, after: MetricSamples): Record<string, number> {
-  const out: Record<string, number> = {};
-  for (const [key, value] of after) {
-    if (!COUNTERS.includes(key.split('{')[0]!)) continue;
-    const delta = value - (before.get(key) ?? 0);
-    if (delta !== 0) out[key] = delta;
-  }
-  return out;
-}
-
 class LoadRun {
   private readonly apis: RoleProcess[];
   private readonly samples = new Map<ScenarioName, Sample[]>();
   private readonly keyTransactions = new Map<string, Set<string>>();
   private readonly pending = new Map<string, Pending>();
   private readonly terminalTimes: number[] = [];
-  private sqsSent = 0;
-  private rr = 0;
-  private window = { start: 0, end: 0 };
-  private current: ScenarioName = 'distributed';
-  private queueUrl = '';
-  private dlqUrl = '';
   private readonly wallets: LoadWallet[] = [];
   private readonly startedAt = new Date();
+  private readonly sql: SqlRows = (query, params) => this.orm.em.getConnection().execute(query, params);
+  private sqsSent = 0;
+  private roundRobin = 0;
+  private window = { start: 0, end: 0 };
+  private queueUrl = '';
+  private dlqUrl = '';
 
   constructor(
     private readonly config: AppConfig,
@@ -185,7 +215,11 @@ class LoadRun {
   }
 
   private nextApi(): RoleProcess {
-    return this.apis[this.rr++ % this.apis.length]!;
+    return this.apis[this.roundRobin++ % this.apis.length]!;
+  }
+
+  private get scope(): RunScope {
+    return { walletIds: this.wallets.map((w) => w.walletId), since: this.startedAt };
   }
 
   private async createWallets(name: ScenarioName): Promise<LoadWallet[]> {
@@ -207,41 +241,43 @@ class LoadRun {
     return out;
   }
 
+  /** Every replica of every role (API, consumer, outbox, pending-worker), aggregated by `aggregateReplicas`. */
   private async snapshot(): Promise<MetricSamples> {
-    return mergeSamples(await Promise.all(
+    return aggregateReplicas(await Promise.all(
       this.processes.map((p) => scrapeMetrics({ url: p.url, close: async () => undefined })),
     ));
   }
 
   private async runScenario(name: ScenarioName, wallets: LoadWallet[]): Promise<ScenarioReport> {
-    const o = this.options;
-    const rate = name === 'sqs' ? o.sqsRate : o.rate;
-    const total = o.warmupMs + o.durationMs;
-    const gen: OperationSource = createOperations(name, o.seed, wallets);
-    this.current = name;
+    const descriptor = DESCRIPTORS[name];
+    const queued = descriptor.transport === 'sqs';
+    const { warmupMs, durationMs, drainTimeoutMs } = this.options;
+    const rate = descriptor.rate(this.options);
+    const total = warmupMs + durationMs;
+    const source: OperationSource = createOperations(name, this.options.seed, wallets);
     this.samples.set(name, []);
     const start = clock.now();
-    this.window = { start: start + o.warmupMs, end: start + total };
+    this.window = { start: start + warmupMs, end: start + total };
     const scenarioStart = new Date();
 
-    const beforeP = sleep(o.warmupMs).then(() => this.snapshot());
-    const afterP = sleep(total).then(() => this.snapshot());
-    const sampler = this.startSampler(name);
-    const stopTracker = name === 'sqs' ? this.startTracker() : undefined;
+    const beforeSnapshot = sleep(warmupMs).then(() => this.snapshot());
+    const afterSnapshot = sleep(total).then(() => this.snapshot());
+    const sampler = this.startSampler(queued);
+    const stopTracker = queued ? this.startTracker() : undefined;
 
     try {
-      await openLoop({ rate, durationMs: total, start, clock }, (tick) => this.dispatch(name, gen(), tick));
-      for (const op of gen.flush()) {
+      await openLoop({ rate, durationMs: total, start, clock }, (tick) => this.dispatch(name, source(), tick));
+      for (const op of source.flush()) {
         await this.dispatch(name, op, { index: -1, scheduledAt: clock.now(), lateMs: 0 });
       }
-      const before = await beforeP;
-      const after = await afterP;
+      const before = await beforeSnapshot;
+      const after = await afterSnapshot;
       const drainMs = await this.waitUntil(
-        async () => (await this.outboxUnpublished(scenarioStart)) === 0 && (name !== 'sqs' || this.pending.size === 0),
-        o.drainTimeoutMs,
+        async () => (await unpublishedOutbox(this.sql, scenarioStart)) === 0 && (!queued || this.pending.size === 0),
+        drainTimeoutMs,
       );
-      const endPending = await this.outboxUnpublished(scenarioStart);
-      return await this.buildScenarioReport(name, before, after, sampler, drainMs, endPending);
+      const endPending = await unpublishedOutbox(this.sql, scenarioStart);
+      return await this.buildScenarioReport({ name, rate, queued, before, after, sampler, drainMs, endPending });
     } finally {
       await stopTracker?.();
       await sampler.stop();
@@ -255,6 +291,19 @@ class LoadRun {
 
   private isMeasured(scheduledAt: number): boolean {
     return scheduledAt >= this.window.start && scheduledAt < this.window.end;
+  }
+
+  private record(name: ScenarioName, sample: { label: string; outcome: Outcome; status: number | null; tick: DispatchTick; completedAt: number }): void {
+    this.samples.get(name)!.push({
+      label: sample.label,
+      outcome: sample.outcome,
+      status: sample.status,
+      scheduledAt: sample.tick.scheduledAt,
+      completedAt: sample.completedAt,
+      latencyMs: sample.completedAt - sample.tick.scheduledAt,
+      lateMs: sample.tick.lateMs,
+      measured: this.isMeasured(sample.tick.scheduledAt),
+    });
   }
 
   private async submit(name: ScenarioName, op: HttpOperation, tick: DispatchTick): Promise<void> {
@@ -272,16 +321,7 @@ class LoadRun {
       status = null;
     }
     const completedAt = clock.now();
-    this.record(name, {
-      label: op.label,
-      outcome: classify(status),
-      status,
-      scheduledAt: tick.scheduledAt,
-      completedAt,
-      latencyMs: completedAt - tick.scheduledAt,
-      lateMs: tick.lateMs,
-      measured: this.isMeasured(tick.scheduledAt),
-    });
+    this.record(name, { label: op.label, outcome: classify(status), status, tick, completedAt });
     const txId = payload?.transactionId;
     if (typeof txId === 'string') {
       const seen = this.keyTransactions.get(op.idempotencyKey) ?? new Set<string>();
@@ -303,40 +343,20 @@ class LoadRun {
       sent = false;
     }
     const completedAt = clock.now();
-    const measured = this.isMeasured(tick.scheduledAt);
-    this.record(name, {
-      label: op.label,
-      outcome: sent ? 'ok' : 'network',
-      status: null,
-      scheduledAt: tick.scheduledAt,
-      completedAt,
-      latencyMs: completedAt - tick.scheduledAt,
-      lateMs: tick.lateMs,
-      measured,
-    });
+    this.record(name, { label: op.label, outcome: sent ? 'ok' : 'network', status: null, tick, completedAt });
     if (sent) {
       this.sqsSent++;
-      this.pending.set(op.externalTransactionId, { providerId: op.providerId, sentAt: completedAt, measured });
+      this.pending.set(op.externalTransactionId, {
+        providerId: op.providerId,
+        sentAt: completedAt,
+        measured: this.isMeasured(tick.scheduledAt),
+      });
     }
-  }
-
-  private record(name: ScenarioName, sample: Sample): void {
-    this.samples.get(name)!.push(sample);
   }
 
   /** Polls each sent SQS message's transaction until it is terminal. Rotates unfinished ones to the back. */
   private startTracker(): () => Promise<void> {
-    let stopped = false;
-    const loop = (async () => {
-      while (!stopped) {
-        await this.checkPending();
-        await sleep(200);
-      }
-    })();
-    return async () => {
-      stopped = true;
-      await loop;
-    };
+    return every(200, () => this.checkPending());
   }
 
   private async checkPending(): Promise<void> {
@@ -344,81 +364,61 @@ class LoadRun {
     await Promise.all(batch.map(async (externalId) => {
       const p = this.pending.get(externalId);
       if (!p) return;
-      let terminal = false;
-      try {
-        const res = await fetch(`${this.nextApi().url}/providers/${p.providerId}/wagering/transactions/${externalId}`);
-        if (res.status === 200) {
-          const body = (await res.json()) as { status?: string };
-          terminal = body.status !== undefined && TERMINAL.has(body.status);
-        }
-      } catch {
-        terminal = false;
-      }
+      const terminal = await this.isTerminal(p, externalId);
+      this.pending.delete(externalId);
       if (terminal) {
-        this.pending.delete(externalId);
         if (p.measured) this.terminalTimes.push(clock.now() - p.sentAt);
       } else {
-        this.pending.delete(externalId);
-        this.pending.set(externalId, p);
+        this.pending.set(externalId, p); // back of the map: polled last on the next round
       }
     }));
+  }
+
+  private async isTerminal(p: Pending, externalId: string): Promise<boolean> {
+    try {
+      const res = await fetch(`${this.nextApi().url}/providers/${p.providerId}/wagering/transactions/${externalId}`);
+      if (res.status !== 200) return false;
+      const body = (await res.json()) as { status?: string };
+      return body.status !== undefined && TERMINAL_STATUSES.includes(body.status);
+    } catch {
+      return false;
+    }
   }
 
   private async queueDepth(url: string): Promise<number> {
-    const r = await this.sqs.send(new GetQueueAttributesCommand({
+    const reply = await this.sqs.send(new GetQueueAttributesCommand({
       QueueUrl: url,
       AttributeNames: ['ApproximateNumberOfMessages', 'ApproximateNumberOfMessagesNotVisible'],
     }));
-    return Number(r.Attributes?.ApproximateNumberOfMessages ?? 0) + Number(r.Attributes?.ApproximateNumberOfMessagesNotVisible ?? 0);
+    return Number(reply.Attributes?.ApproximateNumberOfMessages ?? 0)
+      + Number(reply.Attributes?.ApproximateNumberOfMessagesNotVisible ?? 0);
   }
 
   /**
-   * Once a second: Postgres activity, outbox gauges (database-wide, read from one replica)
-   * and, in the SQS scenario, the main queue depth.
+   * Once a second: Postgres activity, the outbox gauges and, when `queued`, the SQS queue depth.
+   * The outbox gauges describe the whole database, so one replica is read (summing them over
+   * replicas would count the same backlog several times).
    */
-  private startSampler(name: ScenarioName): Sampler {
+  private startSampler(queued: boolean): Sampler {
     const stats = { maxLagMs: 0, maxPending: 0, maxActive: 0, maxWaiting: 0, maxDepth: 0 };
-    let stopped = false;
     const sampleOnce = async () => {
-      try {
-        const [row] = await this.orm.em.getConnection().execute(
-          `select count(*) filter (where state = 'active')::int as active,
-                  count(*) filter (where wait_event_type = 'Lock')::int as waiting
-             from pg_stat_activity where datname = current_database() and pid <> pg_backend_pid()`,
-        );
-        stats.maxActive = Math.max(stats.maxActive, Number(row?.active ?? 0));
-        stats.maxWaiting = Math.max(stats.maxWaiting, Number(row?.waiting ?? 0));
-      } catch {
-        // sampling is best effort; the run's verdict does not depend on it
-      }
-      try {
-        const m = await scrapeMetrics({ url: this.apis[0]!.url, close: async () => undefined });
+      await sampleBestEffort(async () => {
+        const activity = await postgresActivity(this.sql);
+        stats.maxActive = Math.max(stats.maxActive, activity.active);
+        stats.maxWaiting = Math.max(stats.maxWaiting, activity.waiting);
+      });
+      await sampleBestEffort(async () => {
+        const m = await scrapeMetrics({ url: this.processes[0]!.url, close: async () => undefined });
         stats.maxLagMs = Math.max(stats.maxLagMs, sumOf(m, 'outbox_lag_ms'));
         stats.maxPending = Math.max(stats.maxPending, sumOf(m, 'outbox_pending'));
-      } catch {
-        // as above
-      }
-      if (name === 'sqs') {
-        try {
+      });
+      if (queued) {
+        await sampleBestEffort(async () => {
           stats.maxDepth = Math.max(stats.maxDepth, await this.queueDepth(this.queueUrl));
-        } catch {
-          // as above
-        }
+        });
       }
     };
-    const loop = (async () => {
-      while (!stopped) {
-        await sampleOnce();
-        await sleep(1000);
-      }
-    })();
-    return {
-      stats,
-      stop: async () => {
-        stopped = true;
-        await loop;
-      },
-    };
+    return { stats, stop: every(1000, sampleOnce) };
   }
 
   private async waitUntil(cond: () => Promise<boolean>, timeoutMs: number): Promise<number | null> {
@@ -430,42 +430,21 @@ class LoadRun {
     }
   }
 
-  private async outboxUnpublished(since: Date): Promise<number> {
-    const [row] = await this.orm.em.getConnection().execute(
-      'select count(*)::int as n from outbox_messages where published_at is null and occurred_at >= ?',
-      [since],
-    );
-    return Number(row?.n ?? 0);
-  }
-
-  private walletIdList(): string {
-    return this.wallets.map((w) => {
-      if (!UUID_RE.test(w.walletId)) throw new Error(`unexpected wallet id ${w.walletId}`);
-      return `'${w.walletId}'`;
-    }).join(',');
-  }
-
-  private async openTransactions(): Promise<number> {
-    const [row] = await this.orm.em.getConnection().execute(
-      `select count(*)::int as n from wager_transactions
-        where wallet_id in (${this.walletIdList()}) and status in ('PENDING', 'PENDING_REFERENCE')`,
-    );
-    return Number(row?.n ?? 0);
-  }
-
-  private async buildScenarioReport(
-    name: ScenarioName,
-    before: MetricSamples,
-    after: MetricSamples,
-    sampler: Sampler,
-    drainMs: number | null,
-    endPending: number,
-  ): Promise<ScenarioReport> {
+  private async buildScenarioReport(input: {
+    name: ScenarioName;
+    rate: number;
+    queued: boolean;
+    before: MetricSamples;
+    after: MetricSamples;
+    sampler: Sampler;
+    drainMs: number | null;
+    endPending: number;
+  }): Promise<ScenarioReport> {
+    const { name, rate, queued, before, after, sampler, drainMs, endPending } = input;
     const all = this.samples.get(name) ?? [];
     const measured = all.filter((s) => s.measured);
-    const labels = [...new Set(measured.map((s) => s.label))];
     const latency: Record<string, Summary | null> = {};
-    for (const label of labels) {
+    for (const label of new Set(measured.map((s) => s.label))) {
       latency[label] = summarize(measured.filter((s) => s.label === label).map((s) => s.latencyMs));
     }
     const outcomes = Object.fromEntries(OUTCOMES.map((o) => [o, 0])) as Record<Outcome, number>;
@@ -479,12 +458,11 @@ class LoadRun {
       (s) => s.outcome !== 'network' && s.completedAt >= this.window.start && s.completedAt < this.window.end,
     ).length;
     const windowS = this.options.durationMs / 1000;
-
-    const sumD = (after.get('wager_processing_latency_ms_sum') ?? 0) - (before.get('wager_processing_latency_ms_sum') ?? 0);
-    const countD = (after.get('wager_processing_latency_ms_count') ?? 0) - (before.get('wager_processing_latency_ms_count') ?? 0);
+    const delta = (key: string) => (after.get(key) ?? 0) - (before.get(key) ?? 0);
+    const latencyCount = delta('wager_processing_latency_ms_count');
 
     let sqs: SqsReport | undefined;
-    if (name === 'sqs') {
+    if (queued) {
       sqs = {
         sent: this.sqsSent,
         measured: measured.filter((s) => s.outcome === 'ok').length,
@@ -497,7 +475,7 @@ class LoadRun {
 
     return {
       name,
-      rate: name === 'sqs' ? this.options.sqsRate : this.options.rate,
+      rate,
       warmupS: this.options.warmupMs / 1000,
       durationS: windowS,
       dispatched: all.length,
@@ -509,11 +487,12 @@ class LoadRun {
       statuses,
       lateness: summarize(measured.map((s) => s.lateMs)),
       server: {
-        deltas: counterDeltas(before, after),
-        meanServerLatencyMs: countD > 0 ? sumD / countD : null,
+        deltas: counterDeltas(before, after, COUNTERS),
+        meanServerLatencyMs: latencyCount > 0 ? delta('wager_processing_latency_ms_sum') / latencyCount : null,
       },
       outbox: {
         maxLagMs: sampler.stats.maxLagMs,
+        endLagMs: after.get('outbox_lag_ms') ?? 0,
         maxPending: sampler.stats.maxPending,
         endPending,
         drainMs,
@@ -544,44 +523,16 @@ class LoadRun {
 
   /** Waits for the reprocessor to close every open transaction, then reads the invariants over this run's data. */
   private async collectFacts(reconciliation: { checked: number; divergent: number; failed: number }): Promise<InvariantFacts> {
-    await this.waitUntil(async () => (await this.openTransactions()) === 0, this.options.drainTimeoutMs);
-    const conn = this.orm.em.getConnection();
-    const ids = this.walletIdList();
-    /** Number of rows a list query returns (one per offending wallet or transaction). */
-    const rowsOf = async (sql: string) => (await conn.execute(sql)).length;
-
-    const drift = await rowsOf(
-      `select w.id from wallets w left join wallet_ledger_entries l on l.wallet_id = w.id
-        where w.id in (${ids}) group by w.id, w.balance_cents
-        having w.balance_cents <> coalesce(sum(case l.direction when 'CREDIT' then l.amount_cents else -l.amount_cents end), 0)`,
-    );
-    const duplicates = await rowsOf(
-      `select transaction_id from wallet_ledger_entries where wallet_id in (${ids})
-        group by transaction_id having count(*) > 1`,
-    );
-    const negative = await rowsOf(`select id from wallets where id in (${ids}) and balance_cents < 0`);
-    const [missing] = await conn.execute(
-      `select count(distinct t.id)::int as n from wager_transactions t
-         left join outbox_messages o on o.aggregate_id = t.id::text
-        where t.wallet_id in (${ids}) and t.status in ('PROCESSED', 'REJECTED', 'FAILED') and o.id is null`,
-    );
-    const unpublished = await this.outboxUnpublished(this.startedAt);
-
-    const divergentKeys = [...this.keyTransactions.values()].filter((set) => set.size > 1).length;
+    await this.waitUntil(async () => (await openTransactions(this.sql, this.scope)) === 0, this.options.drainTimeoutMs);
+    const database = await databaseFacts(this.sql, this.scope);
     const all = [...this.samples.values()].flat();
-    const sqsSent = this.sqsSent;
     return {
       completedOperations: all.filter((s) => s.outcome !== 'network').length,
-      ledgerDriftWallets: drift,
-      duplicateLedgerEntries: duplicates,
-      negativeBalanceWallets: negative,
-      unpublishedOutboxMessages: unpublished,
-      terminalWithoutOutboxEvent: Number(missing?.n ?? 0),
-      openTransactions: await this.openTransactions(),
-      divergentIdempotencyKeys: divergentKeys,
+      ...database,
+      divergentIdempotencyKeys: [...this.keyTransactions.values()].filter((set) => set.size > 1).length,
       unexpectedResponses: all.filter((s) => s.outcome === 'unexpected').length,
       reconciliation,
-      sqs: { sent: sqsSent, unterminal: this.pending.size },
+      sqs: { sent: this.sqsSent, unterminal: this.pending.size },
     };
   }
 }

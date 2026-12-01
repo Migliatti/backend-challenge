@@ -20,14 +20,17 @@ const scenario = (over: Partial<ScenarioReport> = {}): ScenarioReport => ({
   statuses: { '200': 21000, '202': 1000, '409': 500, '422': 1500 },
   lateness: { count: 24000, mean: 0.2, p50: 0, p95: 0, p99: 1, max: 3 },
   server: { deltas: { wager_lock_conflicts_total: 7, wager_duplicates_total: 300 }, meanServerLatencyMs: 4.2 },
-  outbox: { maxLagMs: 850, maxPending: 120, endPending: 0, drainMs: 1400 },
+  outbox: { maxLagMs: 850, endLagMs: 120, maxPending: 120, endPending: 0, drainMs: 1400 },
   postgres: { maxActive: 33, maxLockWaiters: 2 },
   ...over,
 });
 
 const checks = (failing = false): Check[] => [
-  { id: 'execution', title: 'Operações concluídas', passed: true, detail: '24000 operações' },
-  { id: 'ledger', title: 'Saldo = ledger', passed: !failing, detail: failing ? '1 wallet divergente' : '0 wallets' },
+  { id: 'execution', title: 'Operações concluídas', passed: true, detail: '24000 operações', stories: [], informational: false },
+  {
+    id: 'ledger', title: 'Saldo = ledger', passed: !failing, detail: failing ? '1 wallet divergente' : '0 wallets',
+    stories: [18], informational: false,
+  },
 ];
 
 const report = (over: Partial<RunReport> = {}): RunReport => ({
@@ -66,6 +69,34 @@ describe('renderReport', () => {
     const md = renderReport(report({ checks: checks(true) }));
     expect(md).toContain('Veredito: REPROVADO');
     expect(md).toContain('1 wallet divergente');
+  });
+
+  test('an informational check that fails is shown as such and does not change the verdict', () => {
+    const informational: Check = {
+      id: 'responses', title: 'Respostas', passed: false, detail: '3 respostas inesperadas', stories: [], informational: true,
+    };
+    const md = renderReport(report({ checks: [...checks(false), informational] }));
+    expect(md).toContain('Veredito: APROVADO');
+    expect(md).toContain('1 informativa(s) fora do veredito');
+    expect(md).toContain('| Respostas | extra | INFORMATIVA (não reprova) | 3 respostas inesperadas |');
+  });
+
+  test('each check says which stories of issue #7 it covers, or that it is extra', () => {
+    const md = renderReport(report());
+    expect(md).toContain('| Saldo = ledger | 18 | OK | 0 wallets |');
+    expect(md).toContain('| Operações concluídas | extra | OK |');
+  });
+
+  test('the methodology says which lock measures exist and that lock wait time is not one of them', () => {
+    const md = renderReport(report());
+    expect(md).toContain('wager_lock_conflicts_total');
+    expect(md).toContain('tempo de espera por lock não é medido');
+    expect(md).toContain('tempo de espera não disponível');
+  });
+
+  test('the outbox section reports the lag at the end of the load next to the maximum', () => {
+    const md = renderReport(report());
+    expect(md).toContain('lag máximo 850 ms, lag ao fim da carga 120 ms');
   });
 
   test('shows the environment, replicas and the commit used', () => {

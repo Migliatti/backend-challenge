@@ -1,7 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { summarize } from './stats';
 import { classify, OUTCOMES } from './outcome';
-import { labelValues, mergeSamples, sumOf } from './metrics';
 
 describe('summarize (nearest-rank percentiles)', () => {
   test('returns null for no samples', () => {
@@ -41,40 +40,5 @@ describe('classify (outcome class per HTTP status)', () => {
 
   test('every class is listed once', () => {
     expect(new Set(OUTCOMES).size).toBe(OUTCOMES.length);
-  });
-});
-
-describe('metric samples (/metrics text parsed into name{labels} -> value)', () => {
-  const replicaA = new Map([
-    ['wager_transactions_total{status="PROCESSED"}', 10],
-    ['wager_transactions_total{status="REJECTED"}', 2],
-    ['wager_processing_latency_ms_sum', 100],
-    ['wager_processing_latency_ms_count', 4],
-  ]);
-  const replicaB = new Map([
-    ['wager_transactions_total{status="PROCESSED"}', 5],
-    ['wager_processing_latency_ms_sum', 50],
-  ]);
-
-  test('mergeSamples adds equal keys across replicas', () => {
-    const merged = mergeSamples([replicaA, replicaB]);
-    expect(merged.get('wager_transactions_total{status="PROCESSED"}')).toBe(15);
-    expect(merged.get('wager_transactions_total{status="REJECTED"}')).toBe(2);
-    expect(merged.get('wager_processing_latency_ms_sum')).toBe(150);
-  });
-
-  test('sumOf adds a metric over all its label sets, and treats a missing metric as 0', () => {
-    const merged = mergeSamples([replicaA, replicaB]);
-    expect(sumOf(merged, 'wager_transactions_total')).toBe(17);
-    expect(sumOf(merged, 'wager_lock_conflicts_total')).toBe(0);
-    // Only exact names and labelled series match: the _sum/_count series are different metrics.
-    expect(sumOf(merged, 'wager_processing_latency_ms')).toBe(0);
-  });
-
-  test('labelValues breaks a metric down by one label', () => {
-    expect(labelValues(mergeSamples([replicaA, replicaB]), 'wager_transactions_total', 'status')).toEqual({
-      PROCESSED: 15,
-      REJECTED: 2,
-    });
   });
 });

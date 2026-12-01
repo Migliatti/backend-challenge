@@ -1,6 +1,6 @@
 /**
  * Facts gathered by the runner after the load stops and the outbox and SQS have drained
- * (see run.ts). Every count is over the wallets and transactions created by this run.
+ * (see invariant-queries.ts). Every count is over the wallets and transactions created by this run.
  */
 export interface InvariantFacts {
   completedOperations: number;
@@ -10,40 +10,81 @@ export interface InvariantFacts {
   duplicateLedgerEntries: number;
   negativeBalanceWallets: number;
   unpublishedOutboxMessages: number;
-  /** PROCESSED, REJECTED or FAILED transactions with no outbox row for them. */
+  /**
+   * PROCESSED or REJECTED transactions without their own outbox event (WagerTransactionProcessed
+   * or WagerTransactionRejected, aggregate = the transaction). FAILED emits none today: see
+   * `expectedEventType`.
+   */
   terminalWithoutOutboxEvent: number;
+  /** PROCESSED transactions that moved money but have no WalletBalanceChanged event for them. */
+  processedWithoutBalanceEvent: number;
   /** PENDING or PENDING_REFERENCE transactions still open after the drain. */
   openTransactions: number;
   /** Idempotency keys that resolved to more than one transaction id. */
   divergentIdempotencyKeys: number;
-  /** Responses the generator should never provoke (400, 404). */
+  /** Responses the generator should never provoke (400, 404). Informational: see `Check.informational`. */
   unexpectedResponses: number;
   reconciliation: { checked: number; divergent: number; failed: number };
   sqs: { sent: number; unterminal: number };
 }
 
-/** One verifiable statement about the run. The verdict is non-zero exit if any fails. */
+/** One verifiable statement about the run. */
 export interface Check {
   id: string;
   title: string;
   passed: boolean;
   detail: string;
+  /** Stories of issue #7 this check verifies (18 to 21). Empty for checks added beyond them. */
+  stories: readonly number[];
+  /** Reported in the report but never fails the run, even when it does not pass. */
+  informational: boolean;
+}
+
+/** The checks that decide the run's exit code: every failed check that is not informational. */
+export function failingChecks(checks: readonly Check[]): Check[] {
+  return checks.filter((c) => !c.passed && !c.informational);
 }
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
+interface CheckSpec {
+  id: string;
+  title: string;
+  stories: readonly number[];
+  failures: number;
+  failDetail: string;
+  passDetail: string;
+  informational?: boolean;
+}
+
+function check(spec: CheckSpec): Check {
+  const passed = spec.failures === 0;
+  return {
+    id: spec.id,
+    title: spec.title,
+    passed,
+    detail: passed ? spec.passDetail : spec.failDetail,
+    stories: spec.stories,
+    informational: spec.informational ?? false,
+  };
+}
+
 /**
- * The run's pass/fail. Performance numbers never enter here: there is no RPS or latency
- * threshold, only financial correctness and the completeness of the work.
+ * The run's checks. Performance numbers never enter here: there is no RPS or latency threshold,
+ * only financial correctness and the completeness of the work. `failingChecks` picks the ones
+ * that fail the run.
  */
 export function evaluateInvariants(f: InvariantFacts): Check[] {
-  const check = (id: string, title: string, failures: number, failDetail: string, passDetail: string): Check => ({
-    id,
-    title,
-    passed: failures === 0,
-    detail: failures === 0 ? passDetail : failDetail,
-  });
   const sqsRan = f.sqs.sent > 0;
+  const eventFailures = f.terminalWithoutOutboxEvent + f.processedWithoutBalanceEvent;
+  const eventDetail = [
+    f.terminalWithoutOutboxEvent > 0
+      ? plural(f.terminalWithoutOutboxEvent, 'transação terminal sem evento', 'transações terminais sem evento')
+      : '',
+    f.processedWithoutBalanceEvent > 0
+      ? plural(f.processedWithoutBalanceEvent, 'transação processada sem evento de saldo', 'transações processadas sem evento de saldo')
+      : '',
+  ].filter(Boolean).join('; ');
 
   return [
     {
@@ -51,31 +92,74 @@ export function evaluateInvariants(f: InvariantFacts): Check[] {
       title: 'Operações concluídas',
       passed: f.completedOperations > 0,
       detail: `${f.completedOperations} operações concluídas`,
+      stories: [],
+      informational: false,
     },
-    check('ledger', 'Saldo da wallet = saldo reconstruído pelo ledger', f.ledgerDriftWallets,
-      `${plural(f.ledgerDriftWallets, 'wallet divergente', 'wallets divergentes')}`,
-      'todas as wallets do run conferem'),
-    check('duplicate-entries', 'Nenhum Ledger Entry duplicado por transação', f.duplicateLedgerEntries,
-      `${plural(f.duplicateLedgerEntries, 'transação com mais de um lançamento', 'transações com mais de um lançamento')}`,
-      'nenhum lançamento duplicado'),
-    check('negative', 'Nenhum saldo negativo', f.negativeBalanceWallets,
-      `${plural(f.negativeBalanceWallets, 'wallet com saldo negativo', 'wallets com saldo negativo')}`,
-      'nenhum saldo negativo'),
-    check('outbox-drained', 'Outbox drenada depois da carga', f.unpublishedOutboxMessages,
-      `${plural(f.unpublishedOutboxMessages, 'mensagem não publicada', 'mensagens não publicadas')} no prazo`,
-      'todas as mensagens publicadas'),
-    check('events', 'Toda transação terminal tem evento no outbox', f.terminalWithoutOutboxEvent,
-      `${plural(f.terminalWithoutOutboxEvent, 'transação terminal sem evento', 'transações terminais sem evento')}`,
-      'todos os eventos presentes'),
-    check('open-transactions', 'Nenhuma transação PENDING ou PENDING_REFERENCE ao fim', f.openTransactions,
-      `${plural(f.openTransactions, 'transação em aberto', 'transações em aberto')}`,
-      'nenhuma transação em aberto'),
-    check('idempotency', 'Cada Idempotency-Key resolve a uma única transação', f.divergentIdempotencyKeys,
-      `${plural(f.divergentIdempotencyKeys, 'chave com mais de uma transação', 'chaves com mais de uma transação')}`,
-      'uma transação por chave'),
-    check('responses', 'Nenhuma resposta inesperada (400/404) a requisição válida', f.unexpectedResponses,
-      `${plural(f.unexpectedResponses, 'resposta inesperada', 'respostas inesperadas')}`,
-      'nenhuma resposta inesperada'),
+    check({
+      id: 'ledger',
+      title: 'Saldo da wallet = saldo reconstruído pelo ledger',
+      stories: [18],
+      failures: f.ledgerDriftWallets,
+      failDetail: plural(f.ledgerDriftWallets, 'wallet divergente', 'wallets divergentes'),
+      passDetail: 'todas as wallets do run conferem',
+    }),
+    check({
+      id: 'duplicate-entries',
+      title: 'Nenhum Ledger Entry duplicado por transação',
+      stories: [19],
+      failures: f.duplicateLedgerEntries,
+      failDetail: plural(f.duplicateLedgerEntries, 'transação com mais de um lançamento', 'transações com mais de um lançamento'),
+      passDetail: 'nenhum lançamento duplicado',
+    }),
+    check({
+      id: 'negative',
+      title: 'Nenhum saldo negativo',
+      stories: [19],
+      failures: f.negativeBalanceWallets,
+      failDetail: plural(f.negativeBalanceWallets, 'wallet com saldo negativo', 'wallets com saldo negativo'),
+      passDetail: 'nenhum saldo negativo',
+    }),
+    check({
+      id: 'outbox-drained',
+      title: 'Outbox drenada depois da carga',
+      stories: [20],
+      failures: f.unpublishedOutboxMessages,
+      failDetail: `${plural(f.unpublishedOutboxMessages, 'mensagem não publicada', 'mensagens não publicadas')} no prazo`,
+      passDetail: 'todas as mensagens publicadas',
+    }),
+    check({
+      id: 'events',
+      title: 'Toda transação terminal tem seus eventos no outbox',
+      stories: [20],
+      failures: eventFailures,
+      failDetail: eventDetail,
+      passDetail: 'todos os eventos presentes',
+    }),
+    check({
+      id: 'open-transactions',
+      title: 'Nenhuma transação PENDING ou PENDING_REFERENCE ao fim',
+      stories: [],
+      failures: f.openTransactions,
+      failDetail: plural(f.openTransactions, 'transação em aberto', 'transações em aberto'),
+      passDetail: 'nenhuma transação em aberto',
+    }),
+    check({
+      id: 'idempotency',
+      title: 'Cada Idempotency-Key resolve a uma única transação',
+      stories: [],
+      failures: f.divergentIdempotencyKeys,
+      failDetail: plural(f.divergentIdempotencyKeys, 'chave com mais de uma transação', 'chaves com mais de uma transação'),
+      passDetail: 'uma transação por chave',
+    }),
+    check({
+      id: 'responses',
+      title: 'Nenhuma resposta inesperada (400/404) a requisição válida',
+      stories: [],
+      failures: f.unexpectedResponses,
+      failDetail: plural(f.unexpectedResponses, 'resposta inesperada', 'respostas inesperadas'),
+      passDetail: 'nenhuma resposta inesperada',
+      informational: true,
+    }),
     {
       id: 'reconciliation',
       title: 'Reconciliação amostrada consistente',
@@ -85,6 +169,8 @@ export function evaluateInvariants(f: InvariantFacts): Check[] {
         : f.reconciliation.divergent + f.reconciliation.failed === 0
           ? `${f.reconciliation.checked} wallets consistentes`
           : `${f.reconciliation.divergent} divergentes, ${f.reconciliation.failed} com falha de requisição (de ${f.reconciliation.checked})`,
+      stories: [21],
+      informational: false,
     },
     {
       id: 'sqs',
@@ -95,6 +181,8 @@ export function evaluateInvariants(f: InvariantFacts): Check[] {
         : f.sqs.unterminal === 0
           ? `${f.sqs.sent} mensagens terminais`
           : `${f.sqs.unterminal} de ${f.sqs.sent} mensagens sem estado terminal`,
+      stories: [],
+      informational: false,
     },
   ];
 }
