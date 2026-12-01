@@ -4,10 +4,10 @@
 
 **Blocked by:** 04
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] `IntegrationEvent` abstrata com subclasse por evento (`eventType` e `version` no tipo); `data` usa `MoneyProps`
-- [ ] `WalletBalanceChanged` só quando o saldo muda; LOSS gera apenas Processed
-- [ ] Nenhum evento publicado antes do commit
-- [ ] Retry com backoff (`attempts`, `nextAttemptAt`)
-- [ ] Testes: dois publishers na mesma outbox; processo morre após commit e outra instância publica
+- [x] `IntegrationEvent` abstrata com subclasse por evento (`eventType` e `version` no tipo); `data` usa `MoneyProps`
+- [x] `WalletBalanceChanged` só quando o saldo muda; LOSS gera apenas Processed
+- [x] Nenhum evento publicado antes do commit
+- [x] Retry com backoff (`attempts`, `nextAttemptAt`)
+- [x] Testes: dois publishers na mesma outbox; processo morre após commit e outra instância publica

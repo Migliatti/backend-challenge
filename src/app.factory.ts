@@ -10,6 +10,7 @@ import { WalletsController } from './wallets/wallets.controller';
 import { WalletRepository } from './wallets/wallet.repository';
 import { WageringController } from './wagering/wagering.controller';
 import { WageringRepository } from './wagering/wagering.repository';
+import { OutboxWorker } from './outbox/outbox.worker';
 import { APP_CONFIG } from './tokens';
 
 @Module({})
@@ -23,6 +24,7 @@ class AppModule {
         { provide: APP_CONFIG, useValue: config },
         WalletRepository,
         WageringRepository,
+        OutboxWorker,
         {
           provide: SQSClient,
           useFactory: () =>
