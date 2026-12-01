@@ -4,7 +4,7 @@ import { createServer } from 'node:net';
 import type { Subprocess } from 'bun';
 import { MikroORM } from '@mikro-orm/postgresql';
 import { ormConfig } from '../src/database/mikro-orm.config';
-import { testConfig } from './harness';
+import { testConfig, assertLedgerInvariant } from './harness';
 
 /**
  * Ticket 05: per-wallet concurrency across >= 3 real app processes sharing one
@@ -55,6 +55,7 @@ afterAll(async () => {
   procs.forEach((p) => p.kill());
   await Promise.all(procs.map((p) => p.exited));
   await orm?.close(true);
+  await assertLedgerInvariant();
 });
 
 const sql = (q: string, params: unknown[] = []) => orm.em.getConnection().execute(q, params);

@@ -4,8 +4,8 @@
 
 **Blocked by:** 10, 11
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Teste: worker morto após commit e antes do ack → sem efeito duplicado
-- [ ] Teste: reinício do serviço com consistência final comprovada
-- [ ] Invariante `wallet.balance == saldo reconstruído pelo ledger` verificada em todos os testes de integração e concorrência
+- [x] Teste: worker morto após commit e antes do ack → sem efeito duplicado
+- [x] Teste: reinício do serviço com consistência final comprovada
+- [x] Invariante `wallet.balance == saldo reconstruído pelo ledger` verificada em todos os testes de integração e concorrência

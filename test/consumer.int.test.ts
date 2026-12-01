@@ -8,7 +8,7 @@ import { ormConfig } from '../src/database/mikro-orm.config';
 import { WageringRepository } from '../src/wagering/wagering.repository';
 import { WagerTransactionConsumer } from '../src/wagering/wagering.consumer';
 import { FailureCode, WageringError } from '../src/domain/wagering/failure-code';
-import { createTestWallet, startApp, testConfig, type RunningApp, type TestWallet } from './harness';
+import { createTestWallet, startApp, testConfig, type RunningApp, type TestWallet, assertLedgerInvariant } from './harness';
 
 const config = { ...testConfig(), outboxPollMs: 0 };
 const DLQ = 'wager-transactions-dlq.fifo';
@@ -33,6 +33,7 @@ afterAll(async () => {
   await app?.close();
   await orm?.close(true);
   sqs?.destroy();
+  await assertLedgerInvariant();
 });
 
 type Submitter = Pick<WageringRepository, 'submitBet'>;
