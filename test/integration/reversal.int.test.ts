@@ -205,4 +205,58 @@ describe('POST /wagering/transactions (REFUND/ROLLBACK)', () => {
     expect(await walletOf(w.walletId)).toMatchObject({ balance: { amount: '110.00' } });
     expect(await walletOf(poor.walletId)).toMatchObject({ balance: { amount: '5.00' } });
   });
+
+  test('ROLLBACK of a ROLLBACK is REFERENCE_KIND_INVALID (422), no balance or ledger change', async () => {
+    const w = await newWallet();
+    const bet = body(w, 'BET', '40.00');
+    await submit(bet);
+    const rb = reverse(w, 'ROLLBACK', bet);
+    expect(await submit(rb)).toMatchObject({ status: 200, json: { status: 'PROCESSED', balance: { amount: '100.00' } } });
+    const ledgerBefore = await ledgerCount(w.walletId);
+    const r = await submit(reverse(w, 'ROLLBACK', rb));
+    expect(r).toMatchObject({ status: 422, json: { status: 'REJECTED', failureCode: 'REFERENCE_KIND_INVALID' } });
+    expect(await walletOf(w.walletId)).toMatchObject({ balance: { amount: '100.00' } });
+    expect(await ledgerCount(w.walletId)).toBe(ledgerBefore);
+  });
+
+  test('ROLLBACK of a LOSS is REFERENCE_KIND_INVALID (422), no balance or ledger change', async () => {
+    const w = await newWallet();
+    const loss = body(w, 'LOSS', '40.00');
+    expect(await submit(loss)).toMatchObject({ status: 200, json: { status: 'PROCESSED', balance: { amount: '100.00' } } });
+    const ledgerBefore = await ledgerCount(w.walletId);
+    const r = await submit(reverse(w, 'ROLLBACK', loss));
+    expect(r).toMatchObject({ status: 422, json: { status: 'REJECTED', failureCode: 'REFERENCE_KIND_INVALID' } });
+    expect(await walletOf(w.walletId)).toMatchObject({ balance: { amount: '100.00' } });
+    expect(await ledgerCount(w.walletId)).toBe(ledgerBefore);
+  });
+
+  test('REVERSAL_WOULD_OVERDRAW is persisted as REJECTED, replays identically, and writes no ledger entry', async () => {
+    const w = await newWallet('10.00');
+    const win = body(w, 'WIN', '40.00');
+    await submit(win);
+    await submit(body(w, 'BET', '45.00'));
+    const rb = reverse(w, 'ROLLBACK', win);
+    const first = await submit(rb);
+    expect(first).toMatchObject({ status: 422, json: { status: 'REJECTED', failureCode: 'REVERSAL_WOULD_OVERDRAW' } });
+    expect(first.json.failureCode).not.toBe('INSUFFICIENT_FUNDS');
+    const [row] = await sql('select status, failure_code from wager_transactions where external_transaction_id = ?',
+      [rb.externalTransactionId]);
+    expect(row).toEqual({ status: 'REJECTED', failure_code: 'REVERSAL_WOULD_OVERDRAW' });
+    expect(await submit(rb)).toMatchObject({ status: 422, json: { failureCode: 'REVERSAL_WOULD_OVERDRAW', idempotentReplay: true } });
+    const entries = await sql('select count(*) as n from wallet_ledger_entries where transaction_id = ?', [first.json.transactionId]);
+    expect(Number(entries[0]!.n)).toBe(0);
+    expect(await walletOf(w.walletId)).toMatchObject({ balance: { amount: '5.00' } });
+  });
+
+  test('BET already rolled back by ROLLBACK cannot be ROLLBACK-ed again: REFERENCE_ALREADY_REVERSED', async () => {
+    const w = await newWallet();
+    const bet = body(w, 'BET', '40.00');
+    await submit(bet);
+    expect(await submit(reverse(w, 'ROLLBACK', bet))).toMatchObject({ status: 200, json: { status: 'PROCESSED' } });
+    const ledgerBefore = await ledgerCount(w.walletId);
+    const r = await submit(reverse(w, 'ROLLBACK', bet));
+    expect(r).toMatchObject({ status: 422, json: { status: 'REJECTED', failureCode: 'REFERENCE_ALREADY_REVERSED' } });
+    expect(await walletOf(w.walletId)).toMatchObject({ balance: { amount: '100.00' } });
+    expect(await ledgerCount(w.walletId)).toBe(ledgerBefore);
+  });
 });

@@ -85,4 +85,22 @@ describe('ROLLBACK', () => {
     expect([t.status, t.failureCode, w.balance.toString()]).toEqual([S.Rejected, FailureCode.ReversalWouldOverdraw, '5.00']);
     expect(FailureCode.ReversalWouldOverdraw).not.toBe(FailureCode.InsufficientFunds);
   });
+  test('ROLLBACK of a ROLLBACK is REFERENCE_KIND_INVALID, no balance change', () => {
+    const w = wallet('100.00');
+    const t = rev(K.Rollback);
+    expect(run(w, t, ref(K.Rollback)).entry).toBeUndefined();
+    expect([t.status, t.failureCode, w.balance.toString(), w.version]).toEqual([S.Rejected, FailureCode.InvalidReferenceKind, '100.00', 3]);
+  });
+  test('ROLLBACK of a REFUND that would overdraw is REVERSAL_WOULD_OVERDRAW', () => {
+    const w = wallet('5.00');
+    const t = rev(K.Rollback);
+    expect(run(w, t, ref(K.Refund)).entry).toBeUndefined();
+    expect([t.status, t.failureCode, w.balance.toString()]).toEqual([S.Rejected, FailureCode.ReversalWouldOverdraw, '5.00']);
+  });
+  test('BET already reversed by any kind cannot be ROLLBACK-ed: REFERENCE_ALREADY_REVERSED', () => {
+    const w = wallet('100.00');
+    const t = rev(K.Rollback);
+    expect(run(w, t, ref(K.Bet), true).entry).toBeUndefined();
+    expect([t.status, t.failureCode, w.balance.toString(), w.version]).toEqual([S.Rejected, FailureCode.ReferenceAlreadyReversed, '100.00', 3]);
+  });
 });
