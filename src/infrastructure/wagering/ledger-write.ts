@@ -25,6 +25,9 @@ import {
  *   6. the outbox events, built from the final state of the transaction and wallet
  *
  * Callers never read or set `version`: the domain bumps it and this module checks it.
+ *
+ * `recordFailed` is the one other write: a submission that failed permanently is stored as FAILED in its own
+ * transaction, with the same row insert and no effect on the wallet.
  */
 
 /** Inbox key of a message from a queue consumer. */
@@ -111,20 +114,12 @@ export class LedgerWrite {
       // The row is written once, with its final state. An unknown wallet must already be REJECTED here
       // (the database accepts a missing wallet only for that rejection), which is why the decision runs first.
       const disclosed = disclosedBalance(wallet, tx);
-      const inserted = await run(
-        `insert into wager_transactions (id, provider_id, external_transaction_id, idempotency_key, payload_hash,
-           wallet_id, player_id, round_id, game_id, kind, amount_cents, currency, reference_external_transaction_id,
-           status, failure_code, processed_at, result_balance_cents, reference_transaction_id,
-           next_reference_attempt_at, pending_reference_since, created_at)
-         values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-         on conflict do nothing returning id`,
-        [tx.id, tx.providerId, tx.externalTransactionId, tx.idempotencyKey, tx.payloadHash, tx.walletId, tx.playerId,
-          tx.roundId, tx.gameId, tx.kind, toCents(tx.money), tx.money.currency,
-          tx.referenceExternalTransactionId ?? null, tx.status, tx.failureCode ?? null, tx.processedAt ?? null,
-          disclosed ? toCents(disclosed) : null, tx.referenceTransactionId ?? null, scheduleOf(tx, outcome.retryAt),
-          tx.status === WagerTransactionStatus.PendingReference ? now : null, tx.createdAt],
-      );
-      if (inserted.length === 0) return undefined; // duplicate: resolved by the caller, outside this transaction
+      const inserted = await insertTransaction(run, tx, {
+        balance: disclosed,
+        retryAt: scheduleOf(tx, outcome.retryAt),
+        pendingSince: tx.status === WagerTransactionStatus.PendingReference ? now : null,
+      });
+      if (!inserted) return undefined; // duplicate: resolved by the caller, outside this transaction
       // Note on the reversal insert above: ON CONFLICT DO NOTHING with no target also swallows a conflict on the
       // partial index wager_transactions_reversal_once_uq, so a second PROCESSED reversal of one reference would
       // look like a duplicate here. That cannot happen for a valid reversal. The reference must belong to the
@@ -137,6 +132,31 @@ export class LedgerWrite {
         ? eventsForTransaction(tx, wallet, entry, { correlationId: tx.idempotencyKey, at: now })
         : [WagerTransactionRejected.from(tx, { correlationId: tx.idempotencyKey, at: now })]);
       return { transaction: tx, balance: disclosed };
+    });
+  }
+
+  /**
+   * Records a submission that failed permanently (README 6.3) as FAILED, in its own SQL transaction: no ledger
+   * entry, no outbox event, and the balance the failure discloses. Runs after the processing transaction rolled
+   * back. Returns undefined when the wallet does not exist or the transaction or inbox message already exists.
+   */
+  recordFailed(failed: WagerTransaction, now: Date, inbox?: InboxKey): Promise<{ balance: Money } | undefined> {
+    return this.orm.em.fork().transactional(async (em) => {
+      const run: Run = (q, p) => exec(em, q, p);
+      await setLockTimeout(run, this.lockTimeoutMs);
+      const [w] = await run('select balance_cents, currency from wallets where id = ?', [failed.walletId]);
+      if (!w) return undefined;
+      const balance = fromCents(String(w.balance_cents), String(w.currency).trim());
+      const inserted = await insertTransaction(run, failed, { balance, retryAt: null, pendingSince: null });
+      if (!inserted) return undefined;
+      if (inbox) {
+        await run(
+          `insert into inbox_messages (consumer_name, message_id, payload_hash, received_at, processed_at)
+           values (?, ?, ?, ?, ?) on conflict do nothing`,
+          [inbox.consumerName, inbox.messageId, failed.payloadHash, now, now],
+        );
+      }
+      return { balance };
     });
   }
 
@@ -191,6 +211,32 @@ export class LedgerWrite {
 /** The wallet balance a transaction's result discloses; none for a missing wallet or a non-disclosing failure. */
 function disclosedBalance(wallet: Wallet | undefined, tx: WagerTransaction): Money | undefined {
   return wallet && discloseBalanceFor(tx.failureCode) ? wallet.balance : undefined;
+}
+
+/**
+ * The transaction row, written once with its final state (submissions and FAILED records share this insert).
+ * `ON CONFLICT DO NOTHING` is the idempotency guard: false means the row already exists. `placed` carries what
+ * depends on the caller: the disclosed balance, the retry instant and the pending-since instant.
+ */
+async function insertTransaction(
+  run: Run,
+  tx: WagerTransaction,
+  placed: { balance?: Money; retryAt: Date | null; pendingSince: Date | null },
+): Promise<boolean> {
+  const inserted = await run(
+    `insert into wager_transactions (id, provider_id, external_transaction_id, idempotency_key, payload_hash,
+       wallet_id, player_id, round_id, game_id, kind, amount_cents, currency, reference_external_transaction_id,
+       status, failure_code, processed_at, result_balance_cents, reference_transaction_id,
+       next_reference_attempt_at, pending_reference_since, created_at)
+     values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     on conflict do nothing returning id`,
+    [tx.id, tx.providerId, tx.externalTransactionId, tx.idempotencyKey, tx.payloadHash, tx.walletId, tx.playerId,
+      tx.roundId, tx.gameId, tx.kind, toCents(tx.money), tx.money.currency,
+      tx.referenceExternalTransactionId ?? null, tx.status, tx.failureCode ?? null, tx.processedAt ?? null,
+      placed.balance ? toCents(placed.balance) : null, tx.referenceTransactionId ?? null, placed.retryAt,
+      placed.pendingSince, tx.createdAt],
+  );
+  return inserted.length > 0;
 }
 
 /** The retry instant is stored only while the transaction is PENDING_REFERENCE. */

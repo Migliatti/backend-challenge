@@ -3,10 +3,13 @@ import {
   SendMessageCommand, type Message, type SQSClient,
 } from '@aws-sdk/client-sqs';
 import { FailureCode, OutcomeClass, WageringError } from '../../domain/wagering/failure-code';
-import { parseTransaction, recordError, recordOutcome } from './wagering.controller';
+import type { WagerTransaction } from '../../domain/wallet/wager-transaction';
+import type { InboxReceipt } from '../../application/wagering/wager-submission';
+import { parseTransaction } from './wagering.controller';
 import { log } from '../../infrastructure/observability/logger';
 import { metrics } from '../../infrastructure/observability/metrics';
 import type { WageringRepository } from '../../infrastructure/wagering/wagering.repository';
+import { submissionTelemetry } from '../../infrastructure/wagering/submission-telemetry';
 
 export const CONSUMER_NAME = 'wager-transactions';
 
@@ -25,16 +28,18 @@ type Disposition = 'ack' | 'retry' | 'dlq';
 /**
  * Business/terminal outcomes are acked; invalid payloads go to the DLQ (permanent).
  * Transient and unclassified errors are retried up to `maxAttempts`, then DLQ'd.
+ * A FAILED record is a result, not an error, so a PermanentFailure thrown by the use case is one that could
+ * not be recorded: the message stays in the queue and is retried.
  */
 export function dispositionFor(err: unknown): Disposition {
   if (err instanceof SyntaxError) return 'dlq'; // malformed JSON never becomes valid
   if (!(err instanceof WageringError)) return 'retry';
   switch (err.outcome) {
     case OutcomeClass.TransientFailure: return 'retry';
+    case OutcomeClass.PermanentFailure: return 'retry';
     case OutcomeClass.NotFound:
     case OutcomeClass.IdempotencyConflict:
-    case OutcomeClass.BusinessRejection:
-    case OutcomeClass.PermanentFailure: return 'ack'; // persisted as REJECTED/FAILED
+    case OutcomeClass.BusinessRejection: return 'ack'; // persisted as REJECTED, or replayed
     default: return 'dlq';
   }
 }
@@ -43,6 +48,7 @@ export function dispositionFor(err: unknown): Disposition {
  * Consumes `WagerTransactionRequested` messages through the same use case as
  * HTTP (`parseTransaction` + `WageringRepository.submitTransaction`). The inbox row is
  * written inside that SQL transaction; the message is deleted only after commit.
+ * The adapter maps the outcome to a queue disposition; the use case records the submission's outcome.
  */
 export class WagerTransactionConsumer {
   private readonly waitTimeSeconds: number;
@@ -87,6 +93,23 @@ export class WagerTransactionConsumer {
     return this.urls;
   }
 
+  /** Parses and submits one message; returns the disposition its outcome calls for. */
+  private async submit(m: Message): Promise<Disposition> {
+    let parsed: { tx: WagerTransaction; inbox: InboxReceipt };
+    try {
+      parsed = parseMessage(m.Body);
+    } catch (err) {
+      submissionTelemetry.failed(err, { messageId: m.MessageId });
+      return dispositionFor(err);
+    }
+    try {
+      await this.repo.submitTransaction(parsed.tx, new Date(), parsed.inbox);
+      return 'ack';
+    } catch (err) {
+      return dispositionFor(err);
+    }
+  }
+
   private async cycle(): Promise<void> {
     if (this.stopped) return;
     const { queue, dlq } = await this.queueUrls();
@@ -109,18 +132,7 @@ export class WagerTransactionConsumer {
   }
 
   private async handle(m: Message, queue: string, dlq: string): Promise<void> {
-    let disposition: Disposition = 'ack';
-    try {
-      const envelope = parseEnvelope(m.Body);
-      const key = envelope.data?.idempotencyKey;
-      const tx = parseTransaction(typeof key === 'string' ? key : undefined, envelope.data);
-      const started = performance.now();
-      const r = await this.repo.submitTransaction(tx, new Date(), { consumerName: CONSUMER_NAME, messageId: envelope.messageId });
-      recordOutcome(r, tx, { correlationId: typeof key === 'string' ? key : undefined, messageId: envelope.messageId }, started);
-    } catch (err) {
-      recordError(err, { messageId: m.MessageId });
-      disposition = dispositionFor(err);
-    }
+    let disposition = await this.submit(m);
 
     const attempt = Number(m.Attributes?.ApproximateReceiveCount ?? 1);
     if (disposition === 'retry' && attempt >= this.maxAttempts) disposition = 'dlq';
@@ -144,6 +156,14 @@ export class WagerTransactionConsumer {
     }
     await this.sqs.send(new DeleteMessageCommand({ QueueUrl: queue, ReceiptHandle: m.ReceiptHandle! }));
   }
+}
+
+/** The transaction and inbox key of a message; throws for an envelope or payload that is not valid. */
+function parseMessage(body: string | undefined): { tx: WagerTransaction; inbox: InboxReceipt } {
+  const envelope = parseEnvelope(body);
+  const key = envelope.data?.idempotencyKey;
+  const tx = parseTransaction(typeof key === 'string' ? key : undefined, envelope.data);
+  return { tx, inbox: { consumerName: CONSUMER_NAME, messageId: envelope.messageId } };
 }
 
 interface Envelope {

@@ -8,11 +8,10 @@ import {
   FailureCode, HTTP_STATUS_BY_OUTCOME, OutcomeClass, WageringError,
 } from '../../domain/wagering/failure-code';
 import { payloadHash } from '../../domain/wagering/payload-hash';
-import { log } from '../../infrastructure/observability/logger';
-import { metrics } from '../../infrastructure/observability/metrics';
-import { isLockConflict } from '../../infrastructure/database/sqlstate';
-import { WageringRepository, type SubmissionResult } from '../../infrastructure/wagering/wagering.repository';
+import type { SubmissionResult } from '../../application/wagering/wager-submission';
+import { WageringRepository } from '../../infrastructure/wagering/wagering.repository';
 import { classifyInfraError } from '../../infrastructure/wagering/infra-error';
+import { submissionTelemetry } from '../../infrastructure/wagering/submission-telemetry';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SUPPORTED_KINDS = new Set<string>([
@@ -44,44 +43,21 @@ export class WageringController {
     @Body() body: unknown,
     @Res({ passthrough: true }) res: Response,
   ) {
-    const started = performance.now();
+    let tx: WagerTransaction;
     try {
-      const tx = parseTransaction(key, body);
+      tx = parseTransaction(key, body);
+    } catch (err) {
+      submissionTelemetry.failed(err, { correlationId: key });
+      throw httpFailure(err, res);
+    }
+    try {
       const result = await this.repo.submitTransaction(tx, new Date());
-      recordOutcome(result, tx, { correlationId: key }, started);
       res.status(HTTP_STATUS_BY_TX_STATUS[result.status]);
       return view(result);
     } catch (err) {
-      recordError(err, { correlationId: key });
-      const http = toHttp(err);
-      // Transient (503): nothing was persisted, so the provider may resend the same key after this delay.
-      if (http.getStatus() === HTTP_STATUS_BY_OUTCOME[OutcomeClass.TransientFailure]) {
-        res.setHeader('Retry-After', String(RETRY_AFTER_SECONDS));
-      }
-      throw http;
+      throw httpFailure(err, res);
     }
   }
-}
-
-/** Metrics + structured log for a resolved submission (shared by HTTP and SQS paths). */
-export function recordOutcome(
-  r: SubmissionResult, tx: WagerTransaction, ctx: { correlationId?: string; messageId?: string }, startedAt: number,
-): void {
-  const durationMs = Math.round(performance.now() - startedAt);
-  metrics.observe('wager_processing_latency_ms', durationMs);
-  if (r.idempotentReplay) metrics.inc('wager_duplicates_total');
-  else metrics.inc('wager_transactions_total', { status: r.status });
-  log('info', r.idempotentReplay ? 'wager.duplicate' : 'wager.processed', {
-    ...ctx, transactionId: r.transactionId, walletId: tx.walletId, providerId: tx.providerId,
-    status: r.status, failureCode: r.failureCode, durationMs,
-  });
-}
-
-export function recordError(err: unknown, ctx: { correlationId?: string; messageId?: string }): void {
-  if (isLockConflict(err)) metrics.inc('wager_lock_conflicts_total');
-  const code = err instanceof WageringError ? err.code : classifyInfraError(err).code;
-  metrics.inc('wager_errors_total', { failureCode: code });
-  log(err instanceof WageringError ? 'warn' : 'error', 'wager.failed', { ...ctx, failureCode: code });
 }
 
 function view(r: SubmissionResult) {
@@ -94,12 +70,15 @@ function view(r: SubmissionResult) {
   };
 }
 
-function toHttp(err: unknown): HttpException {
+/** The HTTP answer for an error: its outcome's status, and Retry-After on a transient 503. */
+function httpFailure(err: unknown, res: Response): HttpException {
   const e = err instanceof WageringError ? err : classifyInfraError(err);
+  // Transient (503): nothing was persisted, so the provider may resend the same key after this delay.
+  if (e.httpStatus === HTTP_STATUS_BY_OUTCOME[OutcomeClass.TransientFailure]) {
+    res.setHeader('Retry-After', String(RETRY_AFTER_SECONDS));
+  }
   return new HttpException({ failureCode: e.code, message: e.message }, e.httpStatus);
 }
-
-export { classifyInfraError };
 
 export function parseTransaction(key: string | undefined, body: unknown): WagerTransaction {
   const invalid = (msg: string) => new WageringError(FailureCode.ValidationError, msg);
