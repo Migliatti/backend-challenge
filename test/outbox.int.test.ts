@@ -41,8 +41,12 @@ async function placeBet(amount: string, initial = '100.00') {
   return { walletId: w.id as string, transactionId: res.transactionId as string };
 }
 
+// Events of this transaction only: the wallet aggregate also carries its OPENING credit's events.
 const rowsFor = (walletId: string, txId: string) =>
-  sql(`select * from outbox_messages where aggregate_id in (?, ?) order by event_type`, [walletId, txId]);
+  sql(
+    `select * from outbox_messages where aggregate_id in (?, ?) and payload->'data'->>'transactionId' = ? order by event_type`,
+    [walletId, txId, txId],
+  );
 
 class RecordingSink implements EventSink {
   published: string[] = [];

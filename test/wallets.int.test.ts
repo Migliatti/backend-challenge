@@ -53,6 +53,15 @@ describe('POST /wallets and GET /wallets/:id', () => {
     expect(le).toEqual([{ direction: 'CREDIT', amount_cents: '1234', balance_before_cents: '0', balance_after_cents: '1234' }]);
   });
 
+  test('positive initial balance enqueues the OPENING integration events in the same transaction', async () => {
+    const res = await createWallet({ playerId: randomUUID(), initialBalance: { amount: '12.34', currency: 'BRL' } });
+    const { id } = await res.json();
+    const events = await sql(
+      `select event_type from outbox_messages where payload::text like ? order by event_type`, [`%${id}%`],
+    );
+    expect(events.map((e: any) => e.event_type)).toEqual(['WagerTransactionProcessed', 'WalletBalanceChanged']);
+  });
+
   test('zero initial balance writes no transaction nor ledger', async () => {
     const res = await createWallet({ playerId: randomUUID(), initialBalance: { amount: '0.00', currency: 'BRL' } });
     expect(res.status).toBe(201);

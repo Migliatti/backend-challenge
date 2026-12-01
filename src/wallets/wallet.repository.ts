@@ -2,6 +2,8 @@ import { Injectable } from '@nestjs/common';
 import { MikroORM, type EntityManager } from '@mikro-orm/postgresql';
 import { Money } from '../domain/money/money';
 import { Wallet, type OpeningMovement } from '../domain/wallet/wallet';
+import { eventsForTransaction } from '../domain/events/integration-event';
+import { enqueueOutbox } from '../outbox/outbox.publisher';
 
 export class WalletAlreadyExistsError extends Error {
   constructor() {
@@ -50,6 +52,8 @@ export class WalletRepository {
           [e.id, e.walletId, e.transactionId, e.direction, toCents(e.money), e.money.currency,
             toCents(e.balanceBefore), toCents(e.balanceAfter), e.createdAt],
         );
+        // Same transaction as the credit, like every other balance-changing write: consumers never miss it.
+        await enqueueOutbox(run, eventsForTransaction(t, wallet, e, { correlationId: t.idempotencyKey, at: e.createdAt }));
       });
     } catch (err) {
       // Raw execute() surfaces the pg driver error (code 23505 + constraint name).

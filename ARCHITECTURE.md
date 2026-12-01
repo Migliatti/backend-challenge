@@ -36,7 +36,7 @@ Trade-off: lock pessimista dá throughput limitado por wallet (uma escrita por v
 
 ## Transições de estado
 
-`WagerTransaction` (`src/domain/wallet/wager-transaction.ts`): `PENDING | PENDING_REFERENCE -> PROCESSED | REJECTED | FAILED`; `PENDING -> PENDING_REFERENCE`. Estados terminais não mudam (`assertNotTerminal`). `OPENING` é interno (provider `internal`, um por wallet) e não pode ser submetido.
+`WagerTransaction` (`src/domain/wallet/wager-transaction.ts`): `PENDING | PENDING_REFERENCE -> PROCESSED | REJECTED | FAILED`; `PENDING -> PENDING_REFERENCE`. Estados terminais não mudam (`assertNotTerminal`). `OPENING` é interno (provider `internal`, um por wallet) e não pode ser submetido. Como todo crédito, ele gera `WagerTransactionProcessed` + `WalletBalanceChanged` na outbox, na mesma transação da criação da wallet.
 
 - BET debita; WIN credita; LOSS não move saldo (registro de rodada).
 - **Valor**: BET/WIN/REFUND/ROLLBACK exigem `amount > 0`; LOSS aceita `0.00` (não move saldo, README §7). Valores negativos são sempre `INVALID_PAYLOAD`.
