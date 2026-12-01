@@ -12,6 +12,6 @@ export function classifyInfraError(err: unknown): WageringError {
     TRANSIENT_NODE_ERRORS.includes(code) ||
     /timeout|connect/i.test((err as Error)?.message ?? '');
   return transient
-    ? new WageringError(FailureCode.TransientFailure, 'Temporary infrastructure failure; retry with the same Idempotency-Key')
-    : new WageringError(FailureCode.InternalError, 'Internal error');
+    ? new WageringError(FailureCode.TemporarilyUnavailable, 'Temporary infrastructure failure; retry with the same Idempotency-Key')
+    : new WageringError(FailureCode.PermanentProcessingError, 'Internal error');
 }

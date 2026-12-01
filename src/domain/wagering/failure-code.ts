@@ -6,19 +6,22 @@
  * decide whether to resend without parsing messages):
  *   - PROCESSED             200  applied
  *   - PENDING               202  accepted, not applied yet; poll / resend later
- *   - INVALID_PAYLOAD       400  fix the payload; never persisted
- *   - NOT_FOUND             404  referenced resource (wallet, transaction) does not exist; never persisted
+ *   - VALIDATION_ERROR      400  fix the request (key, payload, kind); never persisted
+ *   - NOT_FOUND             404  GET for a wallet or transaction that does not exist; never persisted (POST unknown wallet is REJECTED 422)
  *   - IDEMPOTENCY_CONFLICT  409  same key, different payload; do not resend
  *   - BUSINESS_REJECTION    422  persisted as REJECTED; terminal, replays return the same
  *   - PERMANENT_FAILURE     500  persisted as FAILED; terminal
- *   - TRANSIENT_FAILURE     503  infrastructure hiccup; safe to resend with the same key
+ *   - TEMPORARILY_UNAVAILABLE 503  infrastructure hiccup; safe to resend with the same key (Retry-After sent)
  */
 export enum FailureCode {
-  // INVALID_PAYLOAD
-  InvalidPayload = 'INVALID_PAYLOAD',
-  MissingIdempotencyKey = 'MISSING_IDEMPOTENCY_KEY',
-  KindNotSubmittable = 'KIND_NOT_SUBMITTABLE',
+  // VALIDATION_ERROR: missing or empty Idempotency-Key, invalid payload, kind OPENING, bad cursor
+  ValidationError = 'VALIDATION_ERROR',
   // NOT_FOUND
+  /**
+   * Unknown wallet, or playerId that does not own it. As a transaction outcome it is a business rejection:
+   * persisted as REJECTED with a null balance (422 on POST). A GET for a wallet that does not exist raises it
+   * with the NOT_FOUND outcome (404), so the code itself is the same on both surfaces.
+   */
   WalletNotFound = 'WALLET_NOT_FOUND',
   TransactionNotFound = 'TRANSACTION_NOT_FOUND',
   // IDEMPOTENCY_CONFLICT
@@ -26,25 +29,26 @@ export enum FailureCode {
   // BUSINESS_REJECTION (persisted on the transaction)
   InsufficientFunds = 'INSUFFICIENT_FUNDS',
   CurrencyMismatch = 'CURRENCY_MISMATCH',
-  PlayerWalletMismatch = 'PLAYER_WALLET_MISMATCH',
-  /** REFUND/ROLLBACK reference differs in provider, player, wallet or round. */
+  /** A reference differs in provider, player, wallet, currency or round. */
   ReferenceMismatch = 'REFERENCE_MISMATCH',
-  /** REFUND must reference a BET; ROLLBACK a BET, WIN or REFUND. */
-  InvalidReferenceKind = 'INVALID_REFERENCE_KIND',
-  /** The referenced transaction is not PROCESSED (e.g. it was REJECTED). */
-  ReferenceNotProcessed = 'REFERENCE_NOT_PROCESSED',
+  /**
+   * The reference has the wrong kind or is not PROCESSED (e.g. REJECTED, PENDING_REFERENCE).
+   * REFUND references a BET; ROLLBACK a BET, WIN or REFUND; WIN (with reference) a BET.
+   */
+  ReferenceKindInvalid = 'REFERENCE_KIND_INVALID',
   /** Reversal amount differs from the reference (partial reversal is out of scope). */
-  ReferenceAmountMismatch = 'REFERENCE_AMOUNT_MISMATCH',
-  /** The reference was already reversed by the same kind of operation. */
-  AlreadyReversed = 'ALREADY_REVERSED',
+  AmountMismatch = 'AMOUNT_MISMATCH',
+  /** The reference already has a PROCESSED reversal (REFUND or ROLLBACK). */
+  ReferenceAlreadyReversed = 'REFERENCE_ALREADY_REVERSED',
   /** A reversal would leave the wallet negative (distinct from BET's INSUFFICIENT_FUNDS). */
-  ReversalInsufficientFunds = 'REVERSAL_INSUFFICIENT_FUNDS',
+  ReversalWouldOverdraw = 'REVERSAL_WOULD_OVERDRAW',
   /** The reversal's reference never arrived within the PENDING_REFERENCE retry limit/TTL. */
   ReferenceNotFound = 'REFERENCE_NOT_FOUND',
-  // TRANSIENT_FAILURE
-  TransientFailure = 'TRANSIENT_FAILURE',
+  /** Infrastructure hiccup (connection loss, lock timeout, serialization failure): safe to resend with the same key (503 + Retry-After). */
+  TemporarilyUnavailable = 'TEMPORARILY_UNAVAILABLE',
   // PERMANENT_FAILURE
-  InternalError = 'INTERNAL_ERROR',
+  /** Permanent infrastructure error; the transaction is persisted as FAILED (500). */
+  PermanentProcessingError = 'PERMANENT_PROCESSING_ERROR',
 }
 
 export enum OutcomeClass {
@@ -70,39 +74,47 @@ export const HTTP_STATUS_BY_OUTCOME: Readonly<Record<OutcomeClass, number>> = Ob
 });
 
 export const OUTCOME_BY_FAILURE_CODE: Readonly<Record<FailureCode, OutcomeClass>> = Object.freeze({
-  [FailureCode.InvalidPayload]: OutcomeClass.InvalidPayload,
-  [FailureCode.MissingIdempotencyKey]: OutcomeClass.InvalidPayload,
-  [FailureCode.KindNotSubmittable]: OutcomeClass.InvalidPayload,
-  [FailureCode.WalletNotFound]: OutcomeClass.NotFound,
+  [FailureCode.ValidationError]: OutcomeClass.InvalidPayload,
+  [FailureCode.WalletNotFound]: OutcomeClass.BusinessRejection,
   [FailureCode.TransactionNotFound]: OutcomeClass.NotFound,
   [FailureCode.IdempotencyConflict]: OutcomeClass.IdempotencyConflict,
   [FailureCode.InsufficientFunds]: OutcomeClass.BusinessRejection,
   [FailureCode.CurrencyMismatch]: OutcomeClass.BusinessRejection,
-  [FailureCode.PlayerWalletMismatch]: OutcomeClass.BusinessRejection,
   [FailureCode.ReferenceMismatch]: OutcomeClass.BusinessRejection,
-  [FailureCode.InvalidReferenceKind]: OutcomeClass.BusinessRejection,
-  [FailureCode.ReferenceNotProcessed]: OutcomeClass.BusinessRejection,
-  [FailureCode.ReferenceAmountMismatch]: OutcomeClass.BusinessRejection,
-  [FailureCode.AlreadyReversed]: OutcomeClass.BusinessRejection,
-  [FailureCode.ReversalInsufficientFunds]: OutcomeClass.BusinessRejection,
+  [FailureCode.ReferenceKindInvalid]: OutcomeClass.BusinessRejection,
+  [FailureCode.AmountMismatch]: OutcomeClass.BusinessRejection,
+  [FailureCode.ReferenceAlreadyReversed]: OutcomeClass.BusinessRejection,
+  [FailureCode.ReversalWouldOverdraw]: OutcomeClass.BusinessRejection,
   [FailureCode.ReferenceNotFound]: OutcomeClass.BusinessRejection,
-  [FailureCode.TransientFailure]: OutcomeClass.TransientFailure,
-  [FailureCode.InternalError]: OutcomeClass.PermanentFailure,
+  [FailureCode.TemporarilyUnavailable]: OutcomeClass.TransientFailure,
+  [FailureCode.PermanentProcessingError]: OutcomeClass.PermanentFailure,
 });
 
 export const httpStatusForFailure = (code: FailureCode): number =>
   HTTP_STATUS_BY_OUTCOME[OUTCOME_BY_FAILURE_CODE[code]];
 
-/** Error carrying a FailureCode for outcomes that are not persisted (400/404/409/503). */
+/**
+ * WALLET_NOT_FOUND hides the balance: the caller may not own the wallet, so the transaction result
+ * carries no balance and its stored snapshot stays null. Every other outcome discloses the balance.
+ */
+export const discloseBalanceFor = (code: FailureCode | null | undefined): boolean =>
+  code !== FailureCode.WalletNotFound;
+
+/**
+ * Error carrying a FailureCode for outcomes that are not persisted (400/404/409/503).
+ * `outcome` defaults to the code's own class; a caller that needs another surface's status
+ * (e.g. a GET that finds no wallet: WalletNotFound with OutcomeClass.NotFound) names it explicitly.
+ */
 export class WageringError extends Error {
   constructor(
     readonly code: FailureCode,
     message: string,
+    readonly outcome: OutcomeClass = OUTCOME_BY_FAILURE_CODE[code],
   ) {
     super(message);
     this.name = 'WageringError';
   }
   get httpStatus(): number {
-    return httpStatusForFailure(this.code);
+    return HTTP_STATUS_BY_OUTCOME[this.outcome];
   }
 }

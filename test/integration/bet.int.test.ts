@@ -80,6 +80,27 @@ describe('POST /wagering/transactions (BET)', () => {
     expect((await res.json()).failureCode).toBe('IDEMPOTENCY_CONFLICT');
   });
 
+  test('idempotency keys are scoped by provider: the same key under another provider does not collide', async () => {
+    const w = await newWallet('100.00');
+    const key = 'scope-' + randomUUID();
+    const a = betBody(w, '10.00');
+    const first = await submit(a, key);
+    expect(first.status).toBe(200);
+    const outA = await first.json();
+    // Same key and same externalTransactionId, but another provider: both are unique per provider.
+    const b = { ...betBody(w, '10.00', a.externalTransactionId), providerId: 'provider-b' };
+    const second = await submit(b, key);
+    expect(second.status).toBe(200);
+    const outB = await second.json();
+    expect(outB).toMatchObject({ status: 'PROCESSED', idempotentReplay: false });
+    expect(outB.transactionId).not.toBe(outA.transactionId);
+    expect(outB.balance.amount).toBe('80.00');
+    expect((await (await fetch(`${app.url}/wallets/${w.walletId}`)).json()).balance.amount).toBe('80.00');
+    // The same key under provider-a still replays provider-a's original result.
+    const replay = await submit(a, key);
+    expect(await replay.json()).toEqual({ ...outA, idempotentReplay: true });
+  });
+
   test('insufficient funds is REJECTED (422) with failureCode, no ledger, replayable', async () => {
     const w = await newWallet('5.00');
     const body = betBody(w, '10.00');
@@ -94,26 +115,65 @@ describe('POST /wagering/transactions (BET)', () => {
     expect(await again.json()).toEqual({ ...out, idempotentReplay: true });
   });
 
-  test('OPENING cannot be submitted; missing key and bad payload are 400', async () => {
+  test('OPENING cannot be submitted; missing or empty key and bad payload are 400 VALIDATION_ERROR', async () => {
     const w = await newWallet();
     const opening = await submit({ ...betBody(w, '1.00'), kind: 'OPENING' }, 'o-' + randomUUID());
-    expect(opening.status).toBe(400);
-    expect((await opening.json()).failureCode).toBe('KIND_NOT_SUBMITTABLE');
+    expect([opening.status, (await opening.json()).failureCode]).toEqual([400, 'VALIDATION_ERROR']);
     const noKey = await submit(betBody(w, '1.00'));
-    expect([noKey.status, (await noKey.json()).failureCode]).toEqual([400, 'MISSING_IDEMPOTENCY_KEY']);
+    expect([noKey.status, (await noKey.json()).failureCode]).toEqual([400, 'VALIDATION_ERROR']);
+    const emptyKey = await submit(betBody(w, '1.00'), '   ');
+    expect([emptyKey.status, (await emptyKey.json()).failureCode]).toEqual([400, 'VALIDATION_ERROR']);
     const bad = await submit({ ...betBody(w, '1.00'), money: { amount: '-1', currency: 'BRL' } }, 'b-' + randomUUID());
-    expect([bad.status, (await bad.json()).failureCode]).toEqual([400, 'INVALID_PAYLOAD']);
+    expect([bad.status, (await bad.json()).failureCode]).toEqual([400, 'VALIDATION_ERROR']);
   });
 
-  test('unknown wallet is 404 WALLET_NOT_FOUND', async () => {
-    const res = await submit(betBody({ walletId: randomUUID(), playerId: randomUUID() }, '1.00'), 'n-' + randomUUID());
-    expect([res.status, (await res.json()).failureCode]).toEqual([404, 'WALLET_NOT_FOUND']);
+  test('unknown wallet is REJECTED WALLET_NOT_FOUND (422), persisted, no ledger, replayable, balance null', async () => {
+    const body = betBody({ walletId: randomUUID(), playerId: randomUUID() }, '1.00');
+    const key = 'n-' + randomUUID();
+    const res = await submit(body, key);
+    expect(res.status).toBe(422);
+    const out = await res.json();
+    expect(out).toEqual({
+      transactionId: expect.any(String), status: 'REJECTED', balance: null, failureCode: 'WALLET_NOT_FOUND',
+      idempotentReplay: false,
+    });
+    expect(await sql('select status, failure_code from wager_transactions where id = ?', [out.transactionId]))
+      .toEqual([{ status: 'REJECTED', failure_code: 'WALLET_NOT_FOUND' }]);
+    expect(await sql('select 1 from wallet_ledger_entries where transaction_id = ?', [out.transactionId])).toHaveLength(0);
+    const again = await submit(body, key);
+    expect(again.status).toBe(422);
+    expect(await again.json()).toEqual({ ...out, idempotentReplay: true });
   });
 
-  test('idempotency key uniqueness is enforced by the database', async () => {
+  test('playerId that does not own the wallet is 422 WALLET_NOT_FOUND with no balance leak', async () => {
+    const w = await newWallet('50.00');
+    const res = await submit({ ...betBody(w, '10.00'), playerId: randomUUID() }, 'p-' + randomUUID());
+    expect(res.status).toBe(422);
+    const out = await res.json();
+    expect(out).toMatchObject({ status: 'REJECTED', failureCode: 'WALLET_NOT_FOUND', balance: null });
+    expect(await sql('select 1 from wallet_ledger_entries where transaction_id = ?', [out.transactionId])).toHaveLength(0);
+    expect((await (await fetch(`${app.url}/wallets/${w.walletId}`)).json()).balance.amount).toBe('50.00');
+  });
+
+  test('database refuses a non-rejection transaction for a wallet that does not exist', async () => {
+    const orphan = (status: string, failure: string | null) => sql(
+      `insert into wager_transactions (id, provider_id, external_transaction_id, idempotency_key, payload_hash,
+         wallet_id, player_id, round_id, game_id, kind, amount_cents, currency, status, failure_code, created_at)
+       values (?, 'provider-a', ?, ?, 'h', ?, ?, 'r', 'g', 'BET', 100, 'BRL', ?, ?, now())`,
+      [randomUUID(), randomUUID(), randomUUID(), randomUUID(), randomUUID(), status, failure],
+    );
+    await expect(orphan('PROCESSED', null)).rejects.toThrow(/does not exist/);
+    await expect(orphan('REJECTED', 'INSUFFICIENT_FUNDS')).rejects.toThrow(/does not exist/);
+    await expect(orphan('REJECTED', 'WALLET_NOT_FOUND')).resolves.toBeDefined();
+  });
+
+  test('idempotency key uniqueness is enforced by the database, scoped per provider', async () => {
     const rows = await sql(
-      `select 1 from pg_indexes where tablename = 'wager_transactions' and indexname = 'wager_transactions_idempotency_key_uq'`,
+      `select indexdef from pg_indexes where tablename = 'wager_transactions'
+         and indexname = 'wager_transactions_provider_idempotency_key_uq'`,
     );
     expect(rows).toHaveLength(1);
+    expect(rows[0]?.indexdef).toMatch(/UNIQUE INDEX .* \(provider_id, idempotency_key\)/);
+    expect(await sql(`select 1 from pg_indexes where indexname = 'wager_transactions_idempotency_key_uq'`)).toHaveLength(0);
   });
 });

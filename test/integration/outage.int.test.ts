@@ -46,7 +46,7 @@ afterAll(async () => {
 const ready = () => fetch(`${app.url}/health/ready`).then((r) => r.status);
 
 describe('temporary infrastructure unavailability', () => {
-  test('Postgres down: 503 TRANSIENT_FAILURE and not ready; after restart the same key is processed once', async () => {
+  test('Postgres down: 503 TEMPORARILY_UNAVAILABLE and not ready; after restart the same key is processed once', async () => {
     const w = await createTestWallet(app);
     const ext = randomUUID();
     const key = `provider-a:${ext}`;
@@ -63,10 +63,21 @@ describe('temporary infrastructure unavailability', () => {
     try {
       const res = await submit();
       expect(res.status).toBe(503);
-      expect(await res.json()).toMatchObject({ failureCode: 'TRANSIENT_FAILURE' });
+      expect(res.headers.get('retry-after')).toMatch(/^\d+$/);
+      expect(await res.json()).toMatchObject({ failureCode: 'TEMPORARILY_UNAVAILABLE' });
       expect(await ready()).toBe(503);
     } finally {
       start('postgres');
+    }
+
+    // Ticket #24: the 503 persisted nothing for this key.
+    const check = await MikroORM.init({ ...ormConfig(config.databaseUrl), connect: true });
+    try {
+      expect(await check.em.getConnection().execute(
+        'select 1 from wager_transactions where idempotency_key = ?', [key],
+      )).toHaveLength(0);
+    } finally {
+      await check.close(true);
     }
 
     const ok = await eventually(async () => {

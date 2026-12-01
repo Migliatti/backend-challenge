@@ -164,3 +164,79 @@ describe(`concurrency across ${INSTANCES} instances`, () => {
     await expectBalanceMatchesLedger(b.walletId);
   });
 });
+
+describe(`concurrent reversals and cross-wallet idempotency across ${INSTANCES} instances`, () => {
+  const reverse = (w: { walletId: string; playerId: string }, kind: 'REFUND' | 'ROLLBACK', ref: { externalTransactionId: string }) => ({
+    providerId: 'provider-a', externalTransactionId: randomUUID(), playerId: w.playerId, walletId: w.walletId,
+    roundId: 'r', gameId: 'g', kind, money: { amount: '40.00', currency: 'BRL' },
+    referenceExternalTransactionId: ref.externalTransactionId,
+  });
+
+  const countLedger = async (walletId: string, direction: 'CREDIT' | 'DEBIT') =>
+    (await sql(`select 1 from wallet_ledger_entries where wallet_id = ? and direction = ?`, [walletId, direction])).length;
+
+  test('two simultaneous REFUNDs of one BET credit exactly once; the other is REFERENCE_ALREADY_REVERSED', async () => {
+    const w = await newWallet('100.00');
+    const original = bet(w, '40.00');
+    expect((await submit(0, original)).status).toBe(200);
+    const creditsBefore = await countLedger(w.walletId, 'CREDIT');
+    const res = await Promise.all([
+      submit(0, reverse(w, 'REFUND', original)),
+      submit(1, reverse(w, 'REFUND', original)),
+    ]);
+    const outs = await Promise.all(res.map((r) => r.json()));
+    expect(res.map((r) => r.status).sort()).toEqual([200, 422]);
+    expect(outs.map((o) => o.status).sort()).toEqual(['PROCESSED', 'REJECTED']);
+    expect(outs.find((o) => o.status === 'REJECTED').failureCode).toBe('REFERENCE_ALREADY_REVERSED');
+    expect(await countLedger(w.walletId, 'CREDIT') - creditsBefore).toBe(1);
+    const wallet = await (await fetch(`${at(2)}/wallets/${w.walletId}`)).json();
+    expect(wallet).toMatchObject({ balance: { amount: '100.00' }, version: 3 });
+    await expectBalanceMatchesLedger(w.walletId);
+  });
+
+  test('a simultaneous REFUND and ROLLBACK of one BET credit exactly once', async () => {
+    const w = await newWallet('100.00');
+    const original = bet(w, '40.00');
+    expect((await submit(0, original)).status).toBe(200);
+    const creditsBefore = await countLedger(w.walletId, 'CREDIT');
+    const res = await Promise.all([
+      submit(0, reverse(w, 'REFUND', original)),
+      submit(1, reverse(w, 'ROLLBACK', original)),
+    ]);
+    const outs = await Promise.all(res.map((r) => r.json()));
+    expect(outs.map((o) => o.status).sort()).toEqual(['PROCESSED', 'REJECTED']);
+    expect(outs.find((o) => o.status === 'REJECTED').failureCode).toBe('REFERENCE_ALREADY_REVERSED');
+    expect(await countLedger(w.walletId, 'CREDIT') - creditsBefore).toBe(1);
+    const wallet = await (await fetch(`${at(0)}/wallets/${w.walletId}`)).json();
+    expect(wallet).toMatchObject({ balance: { amount: '100.00' }, version: 3 });
+    await expectBalanceMatchesLedger(w.walletId);
+  });
+
+  test('the same Idempotency-Key sent to two wallets at once: one PROCESSED, the other IDEMPOTENCY_CONFLICT', async () => {
+    const a = await newWallet('100.00');
+    const b = await newWallet('100.00');
+    const key = `provider-a:${randomUUID()}`;
+    const res = await Promise.all([
+      submit(0, bet(a, '10.00'), key),
+      submit(1, bet(b, '10.00'), key),
+    ]);
+    const outs = await Promise.all(res.map((r) => r.json()));
+    const won = res.findIndex((r) => r.status === 200);
+    expect(won).toBeGreaterThanOrEqual(0);
+    const lost = 1 - won;
+    expect(res[lost]!.status).toBe(409);
+    expect(outs[won]).toMatchObject({ status: 'PROCESSED', idempotentReplay: false });
+    expect(outs[lost].failureCode).toBe('IDEMPOTENCY_CONFLICT');
+    expect(await sql(`select 1 from wager_transactions where provider_id = 'provider-a' and idempotency_key = ?`, [key]))
+      .toHaveLength(1);
+    const winner = won === 0 ? a : b;
+    const loser = won === 0 ? b : a;
+    expect(await (await fetch(`${at(2)}/wallets/${winner.walletId}`)).json())
+      .toMatchObject({ balance: { amount: '90.00' }, version: 2 });
+    expect(await (await fetch(`${at(2)}/wallets/${loser.walletId}`)).json())
+      .toMatchObject({ balance: { amount: '100.00' }, version: 1 });
+    expect(await countLedger(loser.walletId, 'DEBIT')).toBe(0);
+    await expectBalanceMatchesLedger(winner.walletId);
+    await expectBalanceMatchesLedger(loser.walletId);
+  });
+});

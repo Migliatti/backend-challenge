@@ -20,6 +20,8 @@ export interface AppConfig {
   sqsMaxAttempts: number;
   /** PENDING_REFERENCE reprocessing poll interval (0 disables). */
   pendingReferencePollMs: number;
+  /** Max wait, in ms, for the wallet row lock before the request fails as a transient 503. Default 5000 lives in loadConfig only. */
+  wagerLockTimeoutMs: number;
 }
 
 /** Thrown at boot when the environment does not describe a usable process. Lists every problem. */
@@ -98,6 +100,7 @@ export function loadConfig(env: Env = process.env): AppConfig {
     sqsDlqName: fifoName('SQS_DLQ_NAME', 'wager-transactions-dlq.fifo'),
     sqsMaxAttempts: integer('SQS_MAX_ATTEMPTS', 5, 1),
     pendingReferencePollMs: integer('PENDING_REFERENCE_POLL_MS', 1000, 0),
+    wagerLockTimeoutMs: integer('WAGER_LOCK_TIMEOUT_MS', 5000, 1),
   };
 
   if (problems.length > 0) throw new ConfigError(problems);

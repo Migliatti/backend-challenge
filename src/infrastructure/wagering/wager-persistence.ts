@@ -4,7 +4,7 @@ import {
   WagerTransaction, type WagerTransactionKind, type WagerTransactionStatus,
 } from '../../domain/wallet/wager-transaction';
 import type { WalletLedgerEntry } from '../../domain/wallet/wallet-ledger-entry';
-import { FailureCode, WageringError } from '../../domain/wagering/failure-code';
+import { FailureCode, WageringError, discloseBalanceFor } from '../../domain/wagering/failure-code';
 import { fromCents, toCents } from '../database/money-mapper';
 
 /**
@@ -47,6 +47,18 @@ export interface WagerTransactionRow {
 
 export function exec(em: EntityManager, q: string, p: unknown[]): Promise<Record<string, unknown>[]> {
   return em.getConnection().execute(q, p, 'all', em.getTransactionContext());
+}
+
+/**
+ * Bounds how long this transaction waits for a row or index lock. An expired wait raises
+ * lock_not_available (55P03), which infra-error.ts classifies as transient (503), instead of hanging.
+ * SET LOCAL applies to the current transaction only. `ms` is interpolated into SQL, so it must be a
+ * positive safe integer: PostgreSQL reads 0 as "no timeout", and anything else would produce invalid SQL.
+ */
+export async function setLockTimeout(run: Run, ms: number): Promise<void> {
+  if (!Number.isSafeInteger(ms) || ms <= 0)
+    throw new RangeError(`lock timeout must be a positive integer number of milliseconds (got ${String(ms)})`);
+  await run(`set local lock_timeout = '${ms}ms'`, []);
 }
 
 export function rehydrateWallet(w: WalletRow): Wallet {
@@ -103,14 +115,15 @@ export async function loadReference(
  * transaction status/result (clearing next_attempt_at), the ledger entry if any,
  * and the wallet with optimistic version check on top of the row lock.
  */
-export async function persistOutcome(run: Run, tx: WagerTransaction, wallet: Wallet, entry?: WalletLedgerEntry) {
+export async function persistOutcome(run: Run, tx: WagerTransaction, wallet: Wallet | undefined, entry?: WalletLedgerEntry) {
+  const balance = wallet && discloseBalanceFor(tx.failureCode) ? toCents(wallet.balance) : null;
   await run(
     `update wager_transactions set status = ?, failure_code = ?, processed_at = ?, result_balance_cents = ?,
        reference_transaction_id = ?, next_attempt_at = null where id = ?`,
-    [tx.status, tx.failureCode ?? null, tx.processedAt ?? null, toCents(wallet.balance),
+    [tx.status, tx.failureCode ?? null, tx.processedAt ?? null, balance,
       tx.referenceTransactionId ?? null, tx.id],
   );
-  if (!entry) return;
+  if (!wallet || !entry) return;
   await run(
     `insert into wallet_ledger_entries (id, wallet_id, transaction_id, direction, amount_cents, currency,
        balance_before_cents, balance_after_cents, created_at)
@@ -122,5 +135,5 @@ export async function persistOutcome(run: Run, tx: WagerTransaction, wallet: Wal
     'update wallets set balance_cents = ?, version = ?, updated_at = ? where id = ? and version = ? returning id',
     [toCents(wallet.balance), wallet.version, wallet.updatedAt, wallet.id, wallet.version - 1],
   );
-  if (updated.length !== 1) throw new WageringError(FailureCode.TransientFailure, 'Concurrent wallet update');
+  if (updated.length !== 1) throw new WageringError(FailureCode.TemporarilyUnavailable, 'Concurrent wallet update');
 }

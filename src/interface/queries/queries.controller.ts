@@ -1,7 +1,7 @@
 import { UseGuards } from '@nestjs/common';
 import { ProviderAuthGuard } from '../auth/provider-auth.guard';
 import { Controller, Get, HttpException, Param, Query } from '@nestjs/common';
-import { FailureCode, WageringError } from '../../domain/wagering/failure-code';
+import { FailureCode, OutcomeClass, WageringError } from '../../domain/wagering/failure-code';
 import { QueriesRepository } from '../../infrastructure/queries/queries.repository';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -20,14 +20,14 @@ const iso = (d: unknown) => (d == null ? null : new Date(d as string).toISOStrin
 const encodeCursor = (seq: string) => Buffer.from(`v1:${seq}`).toString('base64url');
 function decodeCursor(cursor: string): bigint {
   const m = /^v1:(\d{1,18})$/.exec(Buffer.from(cursor, 'base64url').toString());
-  if (!m?.[1]) throw new WageringError(FailureCode.InvalidPayload, 'Invalid cursor');
+  if (!m?.[1]) throw new WageringError(FailureCode.ValidationError, 'Invalid cursor');
   return BigInt(m[1]);
 }
 
 function parseLimit(raw: string | undefined): number {
   if (raw === undefined) return DEFAULT_LEDGER_LIMIT;
   if (!/^\d+$/.test(raw) || Number(raw) < 1)
-    throw new WageringError(FailureCode.InvalidPayload, 'limit must be a positive integer');
+    throw new WageringError(FailureCode.ValidationError, 'limit must be a positive integer');
   return Math.min(Number(raw), MAX_LEDGER_LIMIT);
 }
 
@@ -81,7 +81,7 @@ export class QueriesController {
       const n = parseLimit(limit);
       const after = cursor ? decodeCursor(cursor) : 0n;
       if (!UUID_RE.test(walletId) || !(await this.repo.walletExists(walletId)))
-        throw new WageringError(FailureCode.WalletNotFound, 'Wallet not found');
+        throw new WageringError(FailureCode.WalletNotFound, 'Wallet not found', OutcomeClass.NotFound);
       const rows = await this.repo.ledgerPage(walletId, after, n);
       const page = rows.slice(0, n);
       return {

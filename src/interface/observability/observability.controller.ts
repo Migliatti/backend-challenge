@@ -1,7 +1,7 @@
 import { ProviderAuthGuard } from '../auth/provider-auth.guard';
 import { Controller, HttpCode, HttpException, Param, Post, UseGuards } from '@nestjs/common';
 import { MikroORM } from '@mikro-orm/postgresql';
-import { FailureCode, WageringError } from '../../domain/wagering/failure-code';
+import { FailureCode, OutcomeClass, WageringError } from '../../domain/wagering/failure-code';
 import { log } from '../../infrastructure/observability/logger';
 import { metrics } from '../../infrastructure/observability/metrics';
 
@@ -39,7 +39,7 @@ export class ObservabilityController {
       )
       : [];
     if (!row) {
-      const e = new WageringError(FailureCode.WalletNotFound, 'Wallet not found');
+      const e = new WageringError(FailureCode.WalletNotFound, 'Wallet not found', OutcomeClass.NotFound);
       throw new HttpException({ failureCode: e.code, message: e.message }, e.httpStatus);
     }
     const currency = String(row.currency).trim();

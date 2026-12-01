@@ -21,14 +21,20 @@ Cada submissão (`WageringRepository.submitTransaction`, usado por HTTP e SQS) r
 1. `select * from wallets where id = ? for update` — **lock pessimista por wallet**. Serializa todos os escritores do ledger daquela wallet (HTTP, consumidor SQS, reprocessador de pendentes); wallets distintas não competem.
 2. (SQS) insert no inbox; insert da transação com `ON CONFLICT DO NOTHING` (idempotência).
 3. `applyTransaction` no domínio; update da transação; entrada no ledger.
-4. `update wallets ... where id = ? and version = ?` — **checagem de versão** como cinto-e-suspensório: sob o lock nunca deveria falhar; se falhar vira `TRANSIENT_FAILURE` (503) e a transação inteira é desfeita.
+4. `update wallets ... where id = ? and version = ?` — **checagem de versão** como cinto-e-suspensório: sob o lock nunca deveria falhar; se falhar vira `TEMPORARILY_UNAVAILABLE` (503) e a transação inteira é desfeita.
 5. Eventos inseridos no outbox na mesma transação.
 
 Os passos 1, 3 e 4 (lock + rehidratação da wallet, `loadReference`, `persistOutcome` = status + ledger + update versionado da wallet) vivem em `src/infrastructure/wagering/wager-persistence.ts` e são compartilhados pelos dois escritores do ledger: `WageringRepository` e `PendingReferenceRepository` (adaptador Postgres do `PendingReferenceReprocessor`, agendado por `PendingReferenceWorker`, em `pending-reference.worker.ts`). Ambos usam o mesmo update `where id = ? and version = ?`.
 
 A camada `application/` orquestra por portas: `PendingReferenceReprocessor` depende só da interface `PendingReferenceStore` (consulta de vencidos, lock da wallet, escrita do desfecho e do outbox ficam no adaptador em `src/infrastructure/wagering/pending-reference.repository.ts`). `src/architecture.test.ts` falha se `application/` importar `infrastructure/` ou `interface/`.
 
-Trade-off: lock pessimista dá throughput limitado por wallet (uma escrita por vez), mas elimina retries otimistas e garante saldo nunca negativo (também há `check (balance_cents >= 0)`). Lock/serialização/deadlock (`55P03`, `40001`, `40P01`) e falhas de conexão são classificados como transitórios (`classifyInfraError`, `src/infrastructure/wagering/infra-error.ts`), que lê a mesma tabela de SQLSTATE usada pela métrica de conflito de lock (`src/infrastructure/database/sqlstate.ts`). Indisponibilidade temporária de Postgres/SQS é coberta por `test/integration/outage.int.test.ts` (para o container e volta: 503 + `ready=503`, depois processamento retomado e invariante mantido; outbox re-tenta e publica).
+Trade-off: lock pessimista dá throughput limitado por wallet (uma escrita por vez), mas elimina retries otimistas e garante saldo nunca negativo (também há `check (balance_cents >= 0)`). Lock/serialização/deadlock (`55P03`, `40001`, `40P01`) e falhas de conexão são classificados como transitórios (`classifyInfraError`, `src/infrastructure/wagering/infra-error.ts`), que lê a mesma tabela de SQLSTATE usada pela métrica de conflito de lock (`src/infrastructure/database/sqlstate.ts`). Classificação (ticket #24), em `classifyInfraError`:
+- **Transitório → `TEMPORARILY_UNAVAILABLE` (503 + `Retry-After: 1`, nada persistido):** perda de conexão (`08xxx`, `ECONNRESET`, `ECONNREFUSED`, `ETIMEDOUT`, `EPIPE`), falha de serialização (`40001`), deadlock (`40P01`), lock timeout (`55P03`), e também as classes `53xxx` (recursos insuficientes, ex. `53300` too many connections) e `57P` (intervenção do operador, ex. `57P01` shutdown). Ampliamos o escopo do enunciado do ticket (que dizia "demais → permanente") para essas duas classes porque são indisponibilidade do Postgres que se resolve sozinha; quem reenvia com a mesma chave não corre risco. Um erro sem código cuja mensagem contém `timeout` ou `connect` também é tratado como transitório (heurística; mantida por compatibilidade com o classificador anterior).
+- **Permanente → `PERMANENT_PROCESSING_ERROR` (500, persistido como `FAILED`):** qualquer outro SQLSTATE (ex. `23505`, `42P01`, `22P02`) e erros sem código.
+- **Lock timeout:** cada transação de processamento faz `set local lock_timeout` (env `WAGER_LOCK_TIMEOUT_MS`, padrão 5000 ms). Um detentor do lock da wallet além desse tempo vira `55P03` → 503, em vez de pendurar a requisição. Coberto por `test/integration/lock-timeout.int.test.ts`.
+- A mesma tabela de SQLSTATE (`src/infrastructure/database/sqlstate.ts`) alimenta a métrica de conflito de lock.
+
+Indisponibilidade temporária de Postgres/SQS é coberta por `test/integration/outage.int.test.ts` (para o container e volta: 503 + `ready=503`, depois processamento retomado e invariante mantido; outbox re-tenta e publica).
 
 ## Ledger
 
@@ -38,13 +44,14 @@ Trade-off: lock pessimista dá throughput limitado por wallet (uma escrita por v
 
 ## Transições de estado
 
-`WagerTransaction` (`src/domain/wallet/wager-transaction.ts`): `PENDING | PENDING_REFERENCE -> PROCESSED | REJECTED | FAILED`; `PENDING -> PENDING_REFERENCE`. Estados terminais não mudam (`assertNotTerminal`). `OPENING` é interno (provider `internal`, um por wallet) e não pode ser submetido. Como todo crédito, ele gera `WagerTransactionProcessed` + `WalletBalanceChanged` na outbox, na mesma transação da criação da wallet.
+`WagerTransaction` (`src/domain/wallet/wager-transaction.ts`): `PENDING -> PROCESSED | REJECTED | FAILED | PENDING_REFERENCE`; `PENDING_REFERENCE -> PROCESSED | REJECTED | FAILED`. Qualquer transição a partir de um estado terminal, e `PENDING_REFERENCE -> PENDING_REFERENCE`, lançam `InvalidTransactionStateError`. `affectsBalance()` é falso só para LOSS; `requiresReference()` é verdadeiro para REFUND e ROLLBACK. Estados terminais não mudam (`assertNotTerminal`). `OPENING` é interno (provider `internal`, um por wallet) e não pode ser submetido. Como todo crédito, ele gera `WagerTransactionProcessed` + `WalletBalanceChanged` na outbox, na mesma transação da criação da wallet.
 
 - BET debita; WIN credita; LOSS não move saldo (registro de rodada).
-- **Valor**: BET/WIN/REFUND/ROLLBACK exigem `amount > 0`; LOSS aceita `0.00` (não move saldo, README §7). Valores negativos são sempre `INVALID_PAYLOAD`.
-- REFUND referencia BET; ROLLBACK referencia BET, WIN ou REFUND. Referência precisa estar `PROCESSED`, com mesmo provider/player/wallet/round e mesmo valor (sem reversão parcial).
-- **Reversão única**: índice único parcial `(reference_transaction_id, kind) where status='PROCESSED' and kind in ('REFUND','ROLLBACK')`. A checagem de domínio (`ALREADY_REVERSED`) roda sob o lock; o índice é o backstop.
-- **`FAILED`** (README §6.3, erro permanente de infraestrutura): um erro não classificado como transitório nem de domínio desfaz a transação SQL de processamento; em seguida, numa **transação separada**, a transação é gravada como `FAILED` com `failureCode = INTERNAL_ERROR`, `processed_at` e o saldo corrente (sem lançamento, sem mudança de saldo). É terminal e auditável: o replay com a mesma chave devolve o mesmo `FAILED` (500). Se a própria gravação falhar, o erro original sobe (500 sem registro). Erros transitórios (503) nunca viram `FAILED`.
+- **Valor**: BET/WIN/REFUND/ROLLBACK exigem `amount > 0`; LOSS aceita `0.00` (não move saldo, README §7). Valores negativos são sempre `VALIDATION_ERROR`.
+- REFUND referencia BET; ROLLBACK referencia BET, WIN ou REFUND. Referência precisa estar `PROCESSED`, com mesmo provider/player/wallet/round e moeda (divergência: `REFERENCE_MISMATCH`) e mesmo valor (sem reversão parcial). REFUND/ROLLBACK sem referência é `400` e também é barrado pelo CHECK `wager_transactions_reversal_has_reference`.
+- WIN com referência exige um BET `PROCESSED` do mesmo Round (outro tipo ou não processado: `REFERENCE_KIND_INVALID`; outro Round/player/provider/wallet: `REFERENCE_MISMATCH`); referência ausente vira `PENDING_REFERENCE`.
+- **Reversão única**: índice único parcial `(reference_transaction_id) where status='PROCESSED' and kind in ('REFUND','ROLLBACK')`. A checagem de domínio (`REFERENCE_ALREADY_REVERSED`) roda sob o lock; o índice é o backstop.
+- **`FAILED`** (README §6.3, erro permanente de infraestrutura): um erro não classificado como transitório nem de domínio desfaz a transação SQL de processamento; em seguida, numa **transação separada**, a transação é gravada como `FAILED` com `failureCode = PERMANENT_PROCESSING_ERROR`, `processed_at` e o saldo corrente (sem lançamento, sem mudança de saldo). É terminal e auditável: o replay com a mesma chave devolve o mesmo `FAILED` (500). Se a própria gravação falhar, o erro original sobe (500 sem registro). Erros transitórios (503) nunca viram `FAILED`.
 
 ## failureCodes e mapa HTTP
 
@@ -54,25 +61,31 @@ Fonte única: `src/domain/wagering/failure-code.ts` (`OUTCOME_BY_FAILURE_CODE` +
 |---|---|---|---|
 | PROCESSED | 200 | — | sim |
 | PENDING (inclui PENDING_REFERENCE) | 202 | — | sim |
-| INVALID_PAYLOAD | 400 | `INVALID_PAYLOAD`, `MISSING_IDEMPOTENCY_KEY`, `KIND_NOT_SUBMITTABLE` | não |
-| NOT_FOUND | 404 | `WALLET_NOT_FOUND`, `TRANSACTION_NOT_FOUND` | não |
+| VALIDATION_ERROR | 400 | `VALIDATION_ERROR` (Idempotency-Key ausente ou vazio, payload inválido, kind `OPENING`, cursor inválido) | não |
+| NOT_FOUND | 404 | `WALLET_NOT_FOUND` (só em GET), `TRANSACTION_NOT_FOUND` | não |
 | IDEMPOTENCY_CONFLICT | 409 | `IDEMPOTENCY_CONFLICT` | não |
-| BUSINESS_REJECTION | 422 | `INSUFFICIENT_FUNDS`, `CURRENCY_MISMATCH`, `PLAYER_WALLET_MISMATCH`, `REFERENCE_MISMATCH`, `INVALID_REFERENCE_KIND`, `REFERENCE_NOT_PROCESSED`, `REFERENCE_AMOUNT_MISMATCH`, `ALREADY_REVERSED`, `REVERSAL_INSUFFICIENT_FUNDS`, `REFERENCE_NOT_FOUND` | sim (`REJECTED`) |
-| PERMANENT_FAILURE | 500 | `INTERNAL_ERROR` | sim (`FAILED`), em transação separada após o rollback |
-| TRANSIENT_FAILURE | 503 | `TRANSIENT_FAILURE` | não — reenviar com a mesma chave é seguro |
+| BUSINESS_REJECTION | 422 | `INSUFFICIENT_FUNDS`, `CURRENCY_MISMATCH`, `WALLET_NOT_FOUND` (carteira inexistente ou playerId que não é dono; sem saldo na resposta), `REFERENCE_MISMATCH`, `REFERENCE_KIND_INVALID` (também para referência não `PROCESSED`), `AMOUNT_MISMATCH`, `REFERENCE_ALREADY_REVERSED`, `REVERSAL_WOULD_OVERDRAW`, `REFERENCE_NOT_FOUND` | sim (`REJECTED`) |
+| PERMANENT_FAILURE | 500 | `PERMANENT_PROCESSING_ERROR` | sim (`FAILED`), em transação separada após o rollback |
+| TRANSIENT_FAILURE (categoria) | 503 | `TEMPORARILY_UNAVAILABLE`, com `Retry-After: 1` | não — reenviar com a mesma chave é seguro |
 
 Rejeições de negócio são persistidas e o replay devolve o mesmo 422.
 
+**Carteira desconhecida ou playerId que não é dono** (ambos `WALLET_NOT_FOUND`, 422, `REJECTED`): são indistinguíveis para o Provider, para não vazar a existência de carteiras de outros Players, e a resposta traz `balance: null`. A linha é persistida para que a mesma chave replay o resultado. A FK `wager_transactions.wallet_id -> wallets` foi substituída por um trigger (`Migration20261201120000_unknown_wallet_rejection`): só uma linha `REJECTED` com `WALLET_NOT_FOUND` pode referenciar uma carteira inexistente. O trigger dispara em `insert` e em `update of wallet_id, status, failure_code`, as únicas colunas que podem apontar a linha para uma carteira inexistente ou tirá-la desse estado. Os lançamentos mantêm a FK para `wallets`. `GET` de carteira inexistente continua 404: o código `WALLET_NOT_FOUND` é o mesmo nas duas superfícies, mas o `GET` usa a classe `NOT_FOUND` explicitamente, enquanto o mapa padrão do código é `BUSINESS_REJECTION` (422), igual à linha persistida pelo `POST`.
+
+**Snapshot de saldo**: toda linha `WALLET_NOT_FOUND` tem `result_balance_cents` nulo (não só a resposta), para não vazar o saldo de uma carteira que o Provider talvez não possua. O replay da mesma chave também não devolve saldo. Essa regra fica em um único helper (`discloseBalanceFor`, em `failure-code.ts`), usado pela persistência, pelo caminho de processamento e pela resolução de duplicatas.
+
+**Rollback da migração**: o `down()` de `Migration20261201120000_unknown_wallet_rejection` recria a FK `wager_transactions.wallet_id -> wallets`. Assim que existir uma linha `WALLET_NOT_FOUND` com carteira inexistente, a FK não pode ser recriada e o `down()` falha e fica bloqueado. Ele nunca apaga linhas de auditoria: reverter exige uma decisão explícita de retenção dessas linhas, tomada fora desta migração.
+
 ## Idempotência e hash do payload
 
-- `Idempotency-Key` obrigatório; índice único no banco (não em memória), mais unique `(provider_id, external_transaction_id)`.
+- `Idempotency-Key` obrigatório; índice único `(provider_id, idempotency_key)` no banco (não em memória), mais unique `(provider_id, external_transaction_id)`. A chave é escopada por provider (`Migration20261201130000_idempotency_per_provider`): a mesma chave enviada por outro provider é uma submissão independente, não replay nem conflito.
 - `payloadHash` v1 (`src/domain/wagering/payload-hash.ts`): `sha256:` + SHA-256 do JSON canônico dos campos de negócio (chaves ordenadas recursivamente, sem espaços, `undefined` omitido, Money normalizado — `"25"` e `"25.00"` têm o mesmo hash). A chave e metadados de transporte não entram no hash.
 - Duplicata: o insert com `ON CONFLICT DO NOTHING` não retorna linha; fora da transação, `resolveDuplicate` busca a original. Mesma chave + mesmo hash → replay com o status/saldo originais (`result_balance_cents` gravado), `idempotentReplay: true`. Chave ou `externalTransactionId` iguais com payload diferente → 409.
-- **503 "original still in flight"**: se a linha original existe mas ainda não tem `result_balance_cents` (caso de corrida residual), responde `TRANSIENT_FAILURE` em vez de inventar um resultado; o cliente reenvia.
+- **503 "original still in flight"**: se a linha original existe mas ainda não tem `result_balance_cents` (caso de corrida residual), responde `TEMPORARILY_UNAVAILABLE` em vez de inventar um resultado; o cliente reenvia.
 
 ## PENDING_REFERENCE (TTL de pendentes)
 
-REFUND/ROLLBACK cuja referência ainda não chegou fica `PENDING_REFERENCE` (202). Política em `src/domain/wagering/pending-reference.ts`: backoff exponencial 1s, 2s, 4s… limitado a 60s, **no máximo 12 tentativas e TTL de 15 min** desde a criação (o que vier primeiro); depois disso vira `REJECTED` com `REFERENCE_NOT_FOUND`. Quando a referência é processada, as reversões que esperam por ela ficam devidas imediatamente. O `PendingReferenceWorker` reprocessa sob o lock da wallet e re-lê a linha `FOR UPDATE`, então é seguro com várias instâncias.
+REFUND/ROLLBACK (e WIN com referência) cuja referência ainda não chegou fica `PENDING_REFERENCE` (202). Política em `src/domain/wagering/pending-reference.ts`: backoff exponencial 1s, 2s, 4s… limitado a 60s, **no máximo 12 tentativas e TTL de 15 min** desde a criação (o que vier primeiro); depois disso vira `REJECTED` com `REFERENCE_NOT_FOUND`. Quando a referência é processada, as reversões que esperam por ela ficam devidas imediatamente. O `PendingReferenceWorker` reprocessa sob o lock da wallet e re-lê a linha `FOR UPDATE`, então é seguro com várias instâncias.
 
 ## Outbox
 
@@ -81,9 +94,9 @@ Eventos de integração entram em `outbox_messages` na mesma transação da muda
 ## Consumidor SQS, inbox e DLQ
 
 - Fila FIFO; cada mensagem passa por `parseEnvelope` + `parseTransaction` + `submitTransaction` (mesmas validações de domínio do HTTP).
-- **Envelope** (README §10): `messageId` não vazio, `type === "WagerTransactionRequested"` e `occurredAt` ISO-8601 válido; caso contrário `INVALID_PAYLOAD` → DLQ (permanente).
+- **Envelope** (README §10): `messageId` não vazio, `type === "WagerTransactionRequested"` e `occurredAt` ISO-8601 válido; caso contrário `VALIDATION_ERROR` → DLQ (permanente).
 - **Inbox** `(consumer_name, message_id)` inserido na mesma transação dos efeitos: redelivery é detectado e não reaplica.
-- Disposição (`dispositionFor`): resultados de negócio/terminais (`REJECTED`, `FAILED`, 404, 409) → ack; `TRANSIENT_FAILURE` **e erros não classificados** → retry com backoff (`base * 2^(n-1)`, máx. 15 min) até `maxAttempts` (5), depois DLQ; JSON malformado e payload/envelope inválido → DLQ na hora.
+- Disposição (`dispositionFor`): resultados de negócio/terminais (`REJECTED`, `FAILED`, 404, 409) → ack; `TEMPORARILY_UNAVAILABLE` **e erros não classificados** → retry com backoff (`base * 2^(n-1)`, máx. 15 min) até `maxAttempts` (5), depois DLQ; JSON malformado e payload/envelope inválido → DLQ na hora.
 
 ## Autenticação
 
