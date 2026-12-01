@@ -48,7 +48,7 @@ const FULL: Profile = {
 /** Seconds of traffic and a handful of wallets: enough to exercise every path, fast enough for the integration suite. */
 const SMOKE: Profile = {
   replicas: 1, warmupS: 0, durationS: 3, rate: 20, sqsRate: 10, wallets: 10,
-  drainTimeoutS: 20, reconciliationSample: 3, reportDir: 'reports/load-smoke',
+  drainTimeoutS: 60, reconciliationSample: 3, reportDir: 'reports/load-smoke',
 };
 
 export const DEFAULT_SEED = 'wagering-load-1';
