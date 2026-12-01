@@ -112,7 +112,7 @@ describe('LedgerWrite.submit', () => {
     const w = await openWallet();
     const tx = transactionFor(w, WagerTransactionKind.Bet, '10.00', at);
 
-    const result = await ledger.submit(tx, at, rules(at));
+    const result = await ledger.submit(tx, at, 'http', rules(at));
 
     expect(result?.transaction).toBe(tx);
     expect(result?.balance?.toString()).toBe('90.00');
@@ -132,7 +132,7 @@ describe('LedgerWrite.submit', () => {
     const tx = transactionFor(w, WagerTransactionKind.Bet, '10.00', at);
     const boom = new Error('rule broke');
 
-    await expect(ledger.submit(tx, at, () => { throw boom; })).rejects.toBe(boom);
+    await expect(ledger.submit(tx, at, 'http', () => { throw boom; })).rejects.toBe(boom);
 
     expect(await transactionRow(tx.id)).toBeUndefined();
     expect(await ledgerEntriesOf(tx.id)).toHaveLength(0);
@@ -149,8 +149,8 @@ describe('LedgerWrite.submit', () => {
     let decisions = 0;
     const decide = (ctx: LedgerContext) => { decisions++; return rules(at)(ctx); };
 
-    expect(await ledger.submit(first, at, decide, inbox)).toBeDefined();
-    expect(await ledger.submit(redelivered, at, decide, inbox)).toBeUndefined();
+    expect(await ledger.submit(first, at, 'http', decide, inbox)).toBeDefined();
+    expect(await ledger.submit(redelivered, at, 'http', decide, inbox)).toBeUndefined();
 
     expect(decisions).toBe(1);
     expect(await transactionRow(redelivered.id)).toBeUndefined();
@@ -164,8 +164,8 @@ describe('LedgerWrite.submit', () => {
     const original = transactionFor(w, WagerTransactionKind.Bet, '10.00', at, { externalTransactionId: ext });
     const duplicate = transactionFor(w, WagerTransactionKind.Bet, '10.00', at, { externalTransactionId: ext });
 
-    expect(await ledger.submit(original, at, rules(at))).toBeDefined();
-    expect(await ledger.submit(duplicate, at, rules(at))).toBeUndefined();
+    expect(await ledger.submit(original, at, 'http', rules(at))).toBeDefined();
+    expect(await ledger.submit(duplicate, at, 'http', rules(at))).toBeUndefined();
 
     expect(await transactionRow(duplicate.id)).toBeUndefined();
     expect(await ledgerEntriesOf(duplicate.id)).toHaveLength(0);
@@ -178,7 +178,7 @@ describe('LedgerWrite.submit', () => {
     const tx = transactionFor(ghost, WagerTransactionKind.Bet, '10.00', at);
     const seen: (Wallet | undefined)[] = [];
 
-    const result = await ledger.submit(tx, at, (ctx) => { seen.push(ctx.wallet); return rules(at)(ctx); });
+    const result = await ledger.submit(tx, at, 'http', (ctx) => { seen.push(ctx.wallet); return rules(at)(ctx); });
 
     expect(seen).toEqual([undefined]);
     expect(result?.balance).toBeUndefined();
@@ -196,7 +196,7 @@ describe('LedgerWrite.submit', () => {
     const tx = transactionFor(w, WagerTransactionKind.Refund, '10.00', at, { reference: randomUUID() });
     const retryAt = new Date(at.getTime() + 1000);
 
-    await ledger.submit(tx, at, (ctx) => ({ ...rules(at)(ctx), retryAt }));
+    await ledger.submit(tx, at, 'http', (ctx) => ({ ...rules(at)(ctx), retryAt }));
 
     const row = await transactionRow(tx.id);
     expect(row).toMatchObject({ status: 'PENDING_REFERENCE', reference_attempts: 0 });
@@ -216,7 +216,7 @@ describe('LedgerWrite.submit', () => {
 
     let failure: unknown;
     try {
-      await bounded.submit(tx, at, rules(at)).catch((err: unknown) => { failure = err; });
+      await bounded.submit(tx, at, 'http', rules(at)).catch((err: unknown) => { failure = err; });
     } finally {
       release();
     }
@@ -233,7 +233,7 @@ describe('LedgerWrite.resolve', () => {
     const w = await openWallet();
     const ref = randomUUID();
     const refund = transactionFor(w, WagerTransactionKind.Refund, '10.00', at, { reference: ref });
-    await ledger.submit(refund, at, (ctx) => ({ ...rules(at)(ctx), retryAt: new Date(at.getTime() + 1000) }));
+    await ledger.submit(refund, at, 'http', (ctx) => ({ ...rules(at)(ctx), retryAt: new Date(at.getTime() + 1000) }));
     return { w, ref, target: { id: refund.id, walletId: w.walletId } };
   }
 
@@ -242,7 +242,7 @@ describe('LedgerWrite.resolve', () => {
     const { w, target } = await pendingRefund(at);
     let decisions = 0;
 
-    await ledger.resolve(target, new Date(at.getTime() + 5000), () => { decisions++; return {}; }, () => false);
+    await ledger.resolve(target, new Date(at.getTime() + 5000), 'worker', () => { decisions++; return {}; }, () => false);
 
     expect(decisions).toBe(0);
     expect(await transactionRow(target.id)).toMatchObject({ status: 'PENDING_REFERENCE', reference_attempts: 0 });
@@ -255,7 +255,7 @@ describe('LedgerWrite.resolve', () => {
     const later = new Date(at.getTime() + 5000);
     const next = new Date(later.getTime() + 2000);
 
-    await ledger.resolve(target, later, (ctx) => ({ retryAt: next, referenceAttempts: ctx.referenceAttempts + 1 }));
+    await ledger.resolve(target, later, 'worker', (ctx) => ({ retryAt: next, referenceAttempts: ctx.referenceAttempts + 1 }));
 
     const row = await transactionRow(target.id);
     expect(row).toMatchObject({ status: 'PENDING_REFERENCE', reference_attempts: 1 });
@@ -270,9 +270,9 @@ describe('LedgerWrite.resolve', () => {
     const later = new Date(at.getTime() + 5000);
     const { w, ref, target } = await pendingRefund(at);
     const bet = transactionFor(w, WagerTransactionKind.Bet, '10.00', at, { externalTransactionId: ref });
-    await ledger.submit(bet, at, rules(at));
+    await ledger.submit(bet, at, 'http', rules(at));
 
-    await ledger.resolve(target, later, (ctx) => rules(later)(ctx));
+    await ledger.resolve(target, later, 'worker', (ctx) => rules(later)(ctx));
 
     expect(await transactionRow(target.id)).toMatchObject({
       status: 'PROCESSED', reference_transaction_id: bet.id, reference_attempts: 0, next_reference_attempt_at: null,
@@ -293,11 +293,11 @@ describe('LedgerWrite.resolve', () => {
     const at = new Date();
     const later = new Date(at.getTime() + 5000);
     const { w, ref, target } = await pendingRefund(at);
-    await ledger.submit(transactionFor(w, WagerTransactionKind.Bet, '10.00', at, { externalTransactionId: ref }), at, rules(at));
-    await ledger.resolve(target, later, (ctx) => rules(later)(ctx));
+    await ledger.submit(transactionFor(w, WagerTransactionKind.Bet, '10.00', at, { externalTransactionId: ref }), at, 'http', rules(at));
+    await ledger.resolve(target, later, 'worker', (ctx) => rules(later)(ctx));
     let decisions = 0;
 
-    await ledger.resolve(target, new Date(later.getTime() + 1000), () => { decisions++; return {}; });
+    await ledger.resolve(target, new Date(later.getTime() + 1000), 'worker', () => { decisions++; return {}; });
 
     expect(decisions).toBe(0);
     expect(await walletRow(w.walletId)).toEqual({ balance: '10000', version: 3 });
@@ -314,7 +314,7 @@ describe('a reversal that references its own external id', () => {
       const ext = randomUUID();
       const tx = transactionFor(w, kind, '10.00', at, { externalTransactionId: ext, reference: ext });
 
-      const result = await ledger.submit(tx, at, rules(at));
+      const result = await ledger.submit(tx, at, 'http', rules(at));
 
       expect(result?.transaction.status).toBe(WagerTransactionStatus.Rejected);
       expect(result?.transaction.failureCode).toBe(FailureCode.ReferenceKindInvalid);

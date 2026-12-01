@@ -10,6 +10,7 @@ import { FailureCode, WageringError, discloseBalanceFor } from '../../domain/wag
 import { fromCents, toCents } from '../database/money-mapper';
 import { classifyInfraError } from './infra-error';
 import { LedgerWrite, type LedgerOutcome } from './ledger-write';
+import type { Channel } from '../observability/metrics';
 import {
   exec, setLockTimeout, type Run, type WagerTransactionRow,
 } from './wager-persistence';
@@ -71,7 +72,9 @@ export class WageringRepository {
 
   /** Applies the transaction through Ledger Write; undefined when it is a duplicate (resolved by the caller). */
   private async process(tx: WagerTransaction, now: Date, inbox?: InboxReceipt): Promise<SubmissionResult | undefined> {
-    const written = await this.ledger.submit(tx, now, ({ wallet, transaction, reversal }): LedgerOutcome => {
+    // A queue message always carries its inbox receipt; an HTTP submission never does.
+    const channel: Channel = inbox ? 'sqs' : 'http';
+    const written = await this.ledger.submit(tx, now, channel, ({ wallet, transaction, reversal }): LedgerOutcome => {
       // Unknown wallet: REJECTED before anything is written. No balance or ledger is involved.
       if (!wallet) {
         transaction.reject(FailureCode.WalletNotFound, now);

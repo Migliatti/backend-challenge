@@ -7,6 +7,7 @@ import { eventsForTransaction, WagerTransactionRejected } from '../../domain/eve
 import { FailureCode, WageringError, discloseBalanceFor } from '../../domain/wagering/failure-code';
 import { fromCents, toCents } from '../database/money-mapper';
 import { enqueueOutbox } from '../outbox/outbox.publisher';
+import { metrics, type Channel } from '../observability/metrics';
 import {
   exec, setLockTimeout, type Run, type WagerTransactionRow, type WalletRow,
 } from './wager-persistence';
@@ -16,7 +17,8 @@ import {
  * decision callback that mutates the in-memory domain objects and returns an outcome; this module does the
  * rest in one SQL transaction, in this order:
  *
- *   1. lock_timeout, then the wallet row lock (`for update`); the resolve path also re-reads its row
+ *   1. lock_timeout, then the wallet row lock (`for update`), timed per channel; the resolve path also
+ *      re-reads its row
  *   2. the optional guard on that row (a lease fence), the inbox insert (submit path only)
  *   3. the reference of a REFUND/ROLLBACK/WIN, loaded under the lock
  *   4. the decision, which applies the domain rule
@@ -24,7 +26,8 @@ import {
  *      entry, and the wallet with its version check
  *   6. the outbox events, built from the final state of the transaction and wallet
  *
- * Callers never read or set `version`: the domain bumps it and this module checks it.
+ * Callers never read or set `version`: the domain bumps it and this module checks it. Every call names the
+ * channel it came from (`http`, `sqs`, `worker`), which labels the wallet lock wait.
  */
 
 /** Inbox key of a message from a queue consumer. */
@@ -82,13 +85,14 @@ export class LedgerWrite {
   submit(
     tx: WagerTransaction,
     now: Date,
+    channel: Channel,
     decide: (ctx: LedgerContext) => LedgerOutcome | Promise<LedgerOutcome>,
     inbox?: InboxKey,
   ): Promise<SubmittedTransaction | undefined> {
     return this.orm.em.fork().transactional(async (em) => {
       const run: Run = (q, p) => exec(em, q, p);
       await setLockTimeout(run, this.lockTimeoutMs);
-      const wallet = await lockWallet(run, tx.walletId);
+      const wallet = await lockWallet(run, tx.walletId, channel);
       if (inbox) {
         // Same SQL transaction as the effects below: a redelivered message finds its row and stops here.
         const fresh = await run(
@@ -148,13 +152,14 @@ export class LedgerWrite {
   resolve(
     target: { id: string; walletId: string },
     now: Date,
+    channel: Channel,
     decide: (ctx: ResolveContext) => LedgerOutcome | Promise<LedgerOutcome>,
     guard?: LedgerGuard,
   ): Promise<void> {
     return this.orm.em.fork().transactional(async (em) => {
       const run: Run = (q, p) => exec(em, q, p);
       await setLockTimeout(run, this.lockTimeoutMs);
-      const wallet = await lockWallet(run, target.walletId);
+      const wallet = await lockWallet(run, target.walletId, channel);
       const [row] = (await run('select * from wager_transactions where id = ? for update', [target.id])) as unknown as WagerTransactionRow[];
       if (!wallet || !row || row.status !== WagerTransactionStatus.PendingReference) return;
       if (guard && !guard(row)) return;
@@ -217,10 +222,16 @@ async function writeEntry(run: Run, wallet: Wallet | undefined, entry: WalletLed
   if (updated.length !== 1) throw new WageringError(FailureCode.TemporarilyUnavailable, 'Concurrent wallet update');
 }
 
-/** Locks and maps the wallet row (every ledger writer takes this lock first). */
-async function lockWallet(run: Run, walletId: string): Promise<Wallet | undefined> {
-  const [w] = (await run('select * from wallets where id = ? for update', [walletId])) as unknown as WalletRow[];
-  return w ? rehydrateWallet(w) : undefined;
+/** Locks and maps the wallet row (every ledger writer takes this lock first). `channel` attributes the wait. */
+async function lockWallet(run: Run, walletId: string, channel: Channel): Promise<Wallet | undefined> {
+  const started = performance.now();
+  try {
+    const [w] = (await run('select * from wallets where id = ? for update', [walletId])) as unknown as WalletRow[];
+    return w ? rehydrateWallet(w) : undefined;
+  } finally {
+    // Timed on failure too: a lock timeout is the longest wait of all.
+    metrics.walletLockWait.observe({ channel }, (performance.now() - started) / 1000);
+  }
 }
 
 /**

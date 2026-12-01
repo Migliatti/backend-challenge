@@ -1,8 +1,13 @@
+import { randomUUID } from 'node:crypto';
 import { DEFAULT_PENDING_REFERENCE_POLICY, type PendingReferencePolicy } from './domain/wagering/pending-reference';
 
 /** Process roles (ADR 0003). One codebase, the role is chosen by `ROLE`. */
 export const ROLES = ['api', 'consumer', 'outbox', 'pending-worker'] as const;
 export type Role = (typeof ROLES)[number];
+
+/** pino level names accepted by `LOG_LEVEL`. */
+export const LOG_LEVELS = ['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent'] as const;
+export type LogLevelName = (typeof LOG_LEVELS)[number];
 
 export interface AppConfig {
   role: Role;
@@ -22,6 +27,10 @@ export interface AppConfig {
   sqsMaxAttempts: number;
   /** PENDING_REFERENCE reprocessing poll interval (0 disables). */
   pendingReferencePollMs: number;
+  /** Minimum level written to stdout. Defaults to `silent` under NODE_ENV=test. */
+  logLevel: LogLevelName;
+  /** Identifies this process in every log line. Defaults to a fresh id per boot. */
+  instanceId: string;
   /** PENDING_REFERENCE retry limits: attempts, TTL, backoff base, factor and cap (README 7.1). */
   pendingReferencePolicy: PendingReferencePolicy;
   /** Rows the pending-worker leases and processes per sweep (PENDING_REFERENCE_BATCH_SIZE). */
@@ -43,6 +52,7 @@ export class ConfigError extends Error {
 type Env = Record<string, string | undefined>;
 
 const FIFO_QUEUE_NAME = /^[A-Za-z0-9_-]{1,75}\.fifo$/;
+const SAFE_ID = /^[A-Za-z0-9._:-]{1,128}$/;
 const INTEGER = /^\d+$/;
 const HTTP_SCHEMES = ['http:', 'https:'];
 const POSTGRES_SCHEMES = ['postgres:', 'postgresql:'];
@@ -98,6 +108,13 @@ export function loadConfig(env: Env = process.env): AppConfig {
   const rawRole = text('ROLE', 'api');
   if (!isRole(rawRole)) problems.push(`ROLE must be one of ${ROLES.join(', ')} (got "${rawRole}")`);
 
+  const rawLogLevel = text('LOG_LEVEL', env.NODE_ENV === 'test' ? 'silent' : 'info');
+  const logLevel = (LOG_LEVELS as readonly string[]).includes(rawLogLevel) ? (rawLogLevel as LogLevelName) : undefined;
+  if (logLevel === undefined) problems.push(`LOG_LEVEL must be one of ${LOG_LEVELS.join(', ')} (got "${rawLogLevel}")`);
+
+  const rawInstanceId = text('INSTANCE_ID', randomUUID());
+  if (!SAFE_ID.test(rawInstanceId)) problems.push(`INSTANCE_ID must be 1-128 letters, digits, "." "_" ":" or "-" (got "${rawInstanceId}")`);
+
   const config: AppConfig = {
     role: isRole(rawRole) ? rawRole : 'api',
     port: integer('PORT', 3000, 1, 65535),
@@ -122,6 +139,8 @@ export function loadConfig(env: Env = process.env): AppConfig {
       maxAttempts: integer('PENDING_REFERENCE_MAX_ATTEMPTS', DEFAULT_PENDING_REFERENCE_POLICY.maxAttempts, 1, MAX_RETRY_ATTEMPTS),
       ttlMs: integer('PENDING_REFERENCE_TTL_MS', DEFAULT_PENDING_REFERENCE_POLICY.ttlMs, 1, MAX_RETRY_TIME_MS),
     },
+    logLevel: logLevel ?? 'info',
+    instanceId: rawInstanceId,
     pendingReferenceBatchSize: integer('PENDING_REFERENCE_BATCH_SIZE', 50, 1, MAX_BATCH_SIZE),
     pendingReferenceLeaseMs: integer('PENDING_REFERENCE_LEASE_MS', 30_000, 1, MAX_RETRY_TIME_MS),
     wagerLockTimeoutMs: integer('WAGER_LOCK_TIMEOUT_MS', DEFAULT_WAGER_LOCK_TIMEOUT_MS, 1),
