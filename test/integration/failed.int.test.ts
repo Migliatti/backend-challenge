@@ -35,8 +35,10 @@ const sql = (q: string, p: unknown[] = []) => orm.em.getConnection().execute(q, 
 /** A store whose apply() fails with `error`, as if the database raised it while the transaction was applied. */
 class ApplyFails implements WagerSubmissionStore {
   constructor(private readonly inner: WagerSubmissionStore, private readonly error: unknown) {}
-  async apply(): Promise<never> {
-    throw this.error;
+  // Delegates to the real apply, so the error is raised by the decision inside Ledger Write's SQL transaction
+  // (after the wallet lock and the inbox insert), and that transaction rolls back before FAILED is recorded.
+  apply(...[tx, now, channel, , inbox]: Parameters<WagerSubmissionStore['apply']>) {
+    return this.inner.apply(tx, now, channel, () => { throw this.error; }, inbox);
   }
   recordFailed(...args: Parameters<WagerSubmissionStore['recordFailed']>) {
     return this.inner.recordFailed(...args);

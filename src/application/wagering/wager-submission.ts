@@ -7,7 +7,7 @@ import { FailureCode, WageringError, discloseBalanceFor } from '../../domain/wag
 import { firstRetryAt, type PendingReferencePolicy } from '../../domain/wagering/pending-reference';
 
 /**
- * Wager Submission (see GLOSSARY.md): the use case that applies a parsed wager transaction once, under the
+ * Wager Submission (see ARCHITECTURE.md, "Caso de uso de submissão"): the use case that applies a parsed wager transaction once, under the
  * provider's Idempotency-Key, and answers every replay with the original result. Replay, the in-flight 503
  * and the FAILED policy are decided here. The adapters only map the result or the error to an HTTP status or
  * an SQS disposition; the store only moves rows.
