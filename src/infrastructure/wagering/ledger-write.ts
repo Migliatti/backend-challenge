@@ -98,7 +98,13 @@ export class LedgerWrite {
         );
         if (fresh.length === 0) return undefined;
       }
-      const reversal = wallet ? await loadReference(run, tx) : {};
+      // The row is not inserted yet, so a reference to the transaction's own external id would not be found.
+      // It resolves to the transaction itself, as it did when the row was inserted first: never PROCESSED,
+      // so the rule rejects it with REFERENCE_KIND_INVALID instead of parking it as PENDING_REFERENCE.
+      const reversal = !wallet ? {}
+        : tx.referenceExternalTransactionId === tx.externalTransactionId
+          ? { reference: tx, alreadyReversed: false }
+          : await loadReference(run, tx);
       const outcome = await decide({ wallet, transaction: tx, reversal });
       const entry = wallet ? outcome.entry : undefined;
 
@@ -119,6 +125,12 @@ export class LedgerWrite {
           tx.status === WagerTransactionStatus.PendingReference ? now : null, tx.createdAt],
       );
       if (inserted.length === 0) return undefined; // duplicate: resolved by the caller, outside this transaction
+      // Note on the reversal insert above: ON CONFLICT DO NOTHING with no target also swallows a conflict on the
+      // partial index wager_transactions_reversal_once_uq, so a second PROCESSED reversal of one reference would
+      // look like a duplicate here. That cannot happen for a valid reversal. The reference must belong to the
+      // same wallet (referenceViolation), so every reversal of it takes the same wallet lock; the second one
+      // reads the first's committed PROCESSED reversal through loadReference and is rejected as
+      // REFERENCE_ALREADY_REVERSED before it reaches this insert.
 
       await writeEntry(run, wallet, entry);
       await enqueueOutbox(run, wallet

@@ -13,7 +13,7 @@ import {
 } from '../../src/domain/wallet/wager-transaction';
 import { applyTransaction } from '../../src/domain/wagering/apply-transaction';
 import { FailureCode } from '../../src/domain/wagering/failure-code';
-import { assertLedgerInvariant, testConfig } from '../harness';
+import { assertLedgerInvariant, startApp, testConfig, type RunningApp } from '../harness';
 
 /**
  * Ledger Write, driven directly (no HTTP, no reprocessor): the decision contract, the single commit of
@@ -21,8 +21,9 @@ import { assertLedgerInvariant, testConfig } from '../harness';
  * PENDING_REFERENCE outcomes, and the resolve path with its guard. The per-writer behaviour is covered by the
  * suites that call the repositories; this one pins what the module itself guarantees.
  */
-const config = testConfig();
+const config = { ...testConfig(), outboxPollMs: 0 };
 const LOCK_TIMEOUT_MS = 200;
+let app: RunningApp;
 let orm: MikroORM;
 let ledger: LedgerWrite;
 
@@ -30,8 +31,10 @@ beforeAll(async () => {
   orm = await MikroORM.init({ ...ormConfig(config.databaseUrl), connect: true });
   await orm.getMigrator().up();
   ledger = new LedgerWrite(orm, config.wagerLockTimeoutMs);
+  app = await startApp(config);
 });
 afterAll(async () => {
+  await app?.close();
   await orm?.close(true);
   await assertLedgerInvariant();
 });
@@ -299,4 +302,42 @@ describe('LedgerWrite.resolve', () => {
     expect(decisions).toBe(0);
     expect(await walletRow(w.walletId)).toEqual({ balance: '10000', version: 3 });
   });
+});
+
+describe('a reversal that references its own external id', () => {
+  // Main inserts the row first, so the reference lookup finds the transaction itself: it is never PROCESSED,
+  // and the rule rejects it. The module must do the same, not park it as PENDING_REFERENCE.
+  for (const kind of [WagerTransactionKind.Win, WagerTransactionKind.Refund, WagerTransactionKind.Rollback]) {
+    test(`${kind}: REJECTED with REFERENCE_KIND_INVALID, and no balance or ledger effect`, async () => {
+      const at = new Date();
+      const w = await openWallet();
+      const ext = randomUUID();
+      const tx = transactionFor(w, kind, '10.00', at, { externalTransactionId: ext, reference: ext });
+
+      const result = await ledger.submit(tx, at, rules(at));
+
+      expect(result?.transaction.status).toBe(WagerTransactionStatus.Rejected);
+      expect(result?.transaction.failureCode).toBe(FailureCode.ReferenceKindInvalid);
+      expect(await transactionRow(tx.id)).toMatchObject({ status: 'REJECTED', failure_code: 'REFERENCE_KIND_INVALID' });
+      expect(await ledgerEntriesOf(tx.id)).toHaveLength(0);
+      expect(await walletRow(w.walletId)).toEqual({ balance: '10000', version: 1 });
+    });
+
+    test(`${kind} over HTTP: 422 REJECTED REFERENCE_KIND_INVALID, the same answer main gives`, async () => {
+      const w = await openWallet();
+      const ext = randomUUID();
+      const res = await fetch(`${app.url}/wagering/transactions`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'idempotency-key': `provider-a:${ext}` },
+        body: JSON.stringify({
+          providerId: 'provider-a', externalTransactionId: ext, playerId: w.playerId, walletId: w.walletId,
+          roundId: 'round-1', gameId: 'game-1', kind, money: { amount: '10.00', currency: 'BRL' },
+          referenceExternalTransactionId: ext,
+        }),
+      });
+      expect(res.status).toBe(422);
+      expect(await res.json()).toMatchObject({ status: 'REJECTED', failureCode: 'REFERENCE_KIND_INVALID', idempotentReplay: false });
+      expect(await walletRow(w.walletId)).toEqual({ balance: '10000', version: 1 });
+    });
+  }
 });
