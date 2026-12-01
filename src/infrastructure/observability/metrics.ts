@@ -65,7 +65,3 @@ export class Metrics {
 }
 
 export const metrics = new Metrics(registry);
-
-/** Lock/serialization conflicts reported by Postgres (lock_not_available, deadlock, serialization). */
-export const isLockConflict = (err: unknown) =>
-  /^(55P03|40P01|40001)$/.test((err as { code?: string })?.code ?? '');

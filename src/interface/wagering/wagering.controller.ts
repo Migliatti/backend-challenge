@@ -9,7 +9,8 @@ import {
 } from '../../domain/wagering/failure-code';
 import { payloadHash } from '../../domain/wagering/payload-hash';
 import { log } from '../../infrastructure/observability/logger';
-import { isLockConflict, metrics } from '../../infrastructure/observability/metrics';
+import { metrics } from '../../infrastructure/observability/metrics';
+import { isLockConflict } from '../../infrastructure/database/sqlstate';
 import { WageringRepository, type SubmissionResult } from '../../infrastructure/wagering/wagering.repository';
 import { classifyInfraError } from '../../infrastructure/wagering/infra-error';
 
