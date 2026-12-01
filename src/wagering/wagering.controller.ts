@@ -10,8 +10,8 @@ import { payloadHash } from '../domain/wagering/payload-hash';
 import { WageringRepository, type SubmissionResult } from './wagering.repository';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-/** Kinds accepted by this endpoint so far; WIN/LOSS/REFUND/ROLLBACK arrive in later tickets. */
-const SUPPORTED_KINDS = new Set<string>([WagerTransactionKind.Bet]);
+/** Kinds accepted by this endpoint so far; REFUND/ROLLBACK arrive in later tickets. */
+const SUPPORTED_KINDS = new Set<string>([WagerTransactionKind.Bet, WagerTransactionKind.Win, WagerTransactionKind.Loss]);
 
 /** Single status map for transaction results; errors use httpStatusForFailure. */
 export const HTTP_STATUS_BY_TX_STATUS: Readonly<Record<WagerTransactionStatus, number>> = Object.freeze({
