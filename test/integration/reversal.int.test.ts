@@ -178,4 +178,31 @@ describe('POST /wagering/transactions (REFUND/ROLLBACK)', () => {
       await expect(insert).rejects.toThrow(/wager_transactions_reversal_has_reference/);
     }
   });
+
+  test('reference that lives in another wallet is REFERENCE_MISMATCH (422), no balance change', async () => {
+    const w = await newWallet();
+    const other = await newWallet();
+    const bet = body(other, 'BET', '40.00');
+    await submit(bet);
+    const r = await submit(reverse(w, 'REFUND', bet));
+    expect(r).toMatchObject({ status: 422, json: { status: 'REJECTED', failureCode: 'REFERENCE_MISMATCH' } });
+    expect(await walletOf(w.walletId)).toMatchObject({ balance: { amount: '100.00' } });
+    expect(await walletOf(other.walletId)).toMatchObject({ balance: { amount: '60.00' } });
+  });
+
+  test('REFUND of a WIN or of a declined BET is REFERENCE_KIND_INVALID (422), no balance change', async () => {
+    const w = await newWallet('100.00');
+    const win = body(w, 'WIN', '10.00');
+    await submit(win);
+    const onWin = await submit(reverse(w, 'REFUND', win));
+    expect(onWin).toMatchObject({ status: 422, json: { status: 'REJECTED', failureCode: 'REFERENCE_KIND_INVALID' } });
+
+    const poor = await newWallet('5.00');
+    const declined = body(poor, 'BET', '40.00');
+    expect(await submit(declined)).toMatchObject({ status: 422, json: { failureCode: 'INSUFFICIENT_FUNDS' } });
+    const onDeclined = await submit(reverse(poor, 'REFUND', declined));
+    expect(onDeclined).toMatchObject({ status: 422, json: { status: 'REJECTED', failureCode: 'REFERENCE_KIND_INVALID' } });
+    expect(await walletOf(w.walletId)).toMatchObject({ balance: { amount: '110.00' } });
+    expect(await walletOf(poor.walletId)).toMatchObject({ balance: { amount: '5.00' } });
+  });
 });
