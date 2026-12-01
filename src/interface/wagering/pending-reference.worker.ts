@@ -4,6 +4,7 @@ import type { AppConfig } from '../../config';
 import { APP_CONFIG } from '../../tokens';
 import { PendingReferenceReprocessor } from '../../application/wagering/pending-reference.reprocessor';
 import { PendingReferenceRepository } from '../../infrastructure/wagering/pending-reference.repository';
+import { DEFAULT_PENDING_REFERENCE_POLICY } from '../../domain/wagering/pending-reference';
 
 /** Scheduler: runs the PendingReferenceReprocessor every `pendingReferencePollMs` (0 disables). */
 @Injectable()
@@ -14,7 +15,8 @@ export class PendingReferenceWorker implements OnApplicationBootstrap, OnApplica
   private readonly reprocessor: PendingReferenceReprocessor;
 
   constructor(orm: MikroORM, @Optional() @Inject(APP_CONFIG) private readonly config: AppConfig) {
-    this.reprocessor = new PendingReferenceReprocessor(new PendingReferenceRepository(orm));
+    const policy = config?.pendingReferencePolicy ?? DEFAULT_PENDING_REFERENCE_POLICY;
+    this.reprocessor = new PendingReferenceReprocessor(new PendingReferenceRepository(orm, policy), policy);
   }
 
   onApplicationBootstrap(): void {

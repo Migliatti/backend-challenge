@@ -4,7 +4,7 @@ import type { WalletLedgerEntry } from '../../domain/wallet/wallet-ledger-entry'
 import { eventsForTransaction, type IntegrationEvent } from '../../domain/events/integration-event';
 import { applyTransaction } from '../../domain/wagering/apply-transaction';
 import { FailureCode } from '../../domain/wagering/failure-code';
-import { nextPendingReferenceAttempt } from '../../domain/wagering/pending-reference';
+import { nextPendingReferenceAttempt, type PendingReferencePolicy } from '../../domain/wagering/pending-reference';
 
 /**
  * How long a claim keeps its rows away from other instances. A claimant that dies
@@ -58,6 +58,7 @@ export interface PendingReferenceStore {
 export class PendingReferenceReprocessor {
   constructor(
     private readonly store: PendingReferenceStore,
+    private readonly policy: PendingReferencePolicy,
     private readonly batchSize = 50,
   ) {}
 
@@ -75,7 +76,7 @@ export class PendingReferenceReprocessor {
 
       if (!reversal.reference) {
         const attempts = claimed.referenceAttempts + 1;
-        const decision = nextPendingReferenceAttempt({ attempts, pendingSince: claimed.pendingSince, now });
+        const decision = nextPendingReferenceAttempt({ attempts, pendingSince: claimed.pendingSince, now }, this.policy);
         if ('retryAt' in decision) {
           await claimed.missedLookup(attempts, decision.retryAt);
           return;

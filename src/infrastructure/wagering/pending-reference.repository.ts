@@ -1,5 +1,6 @@
 import type { MikroORM } from '@mikro-orm/postgresql';
 import { WagerTransactionStatus, type WagerTransaction } from '../../domain/wallet/wager-transaction';
+import type { PendingReferencePolicy } from '../../domain/wagering/pending-reference';
 import type { ClaimedReference, PendingReferenceStore } from '../../application/wagering/pending-reference.reprocessor';
 import { enqueueOutbox } from '../outbox/outbox.publisher';
 import { metrics } from '../observability/metrics';
@@ -7,12 +8,18 @@ import {
   exec, loadReference, lockWallet, persistOutcome, rehydrateTransaction, type Run, type WagerTransactionRow,
 } from './wager-persistence';
 
+const FINAL_STATUSES: ReadonlySet<WagerTransactionStatus> = new Set([
+  WagerTransactionStatus.Processed, WagerTransactionStatus.Rejected, WagerTransactionStatus.Failed,
+]);
+
 /**
- * Called inside the transaction that made `tx` PROCESSED: any reversal waiting on it becomes due now,
- * so the worker picks it up on its next tick instead of after the backoff.
+ * Called inside the transaction that gave `tx` a final outcome: any reversal waiting on it becomes due now,
+ * so the worker picks it up on its next tick instead of after the backoff. A reference that arrives
+ * PROCESSED lets the dependent apply; one that arrives REJECTED or FAILED ends the dependent at once with
+ * REFERENCE_KIND_INVALID.
  */
 export async function wakePendingDependents(run: Run, tx: WagerTransaction, now: Date): Promise<void> {
-  if (tx.status !== WagerTransactionStatus.Processed) return;
+  if (!FINAL_STATUSES.has(tx.status)) return;
   await run(
     `update wager_transactions set next_reference_attempt_at = ?
      where status = ? and provider_id = ? and reference_external_transaction_id = ?
@@ -23,7 +30,10 @@ export async function wakePendingDependents(run: Run, tx: WagerTransaction, now:
 
 /** Postgres adapter of the reprocessor's store: lease of due rows, wallet row lock, outcome writes and the outbox. */
 export class PendingReferenceRepository implements PendingReferenceStore {
-  constructor(private readonly orm: MikroORM) {}
+  constructor(
+    private readonly orm: MikroORM,
+    private readonly policy: PendingReferencePolicy,
+  ) {}
 
   async claimDue(now: Date, leaseUntil: Date, limit: number): Promise<{ id: string; walletId: string }[]> {
     const rows = (await this.orm.em.getConnection().execute(
@@ -70,7 +80,7 @@ export class PendingReferenceRepository implements PendingReferenceStore {
           }
         },
         complete: async (entry, events) => {
-          await persistOutcome(run, transaction, wallet, entry, now);
+          await persistOutcome(run, transaction, wallet, entry, now, this.policy);
           await wakePendingDependents(run, transaction, now);
           await enqueueOutbox(run, events);
         },

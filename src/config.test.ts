@@ -15,6 +15,36 @@ describe('loadConfig defaults', () => {
     expect(config.sqsMaxAttempts).toBe(5);
     expect(config.pendingReferencePollMs).toBe(500);
   });
+
+  test('the PENDING_REFERENCE retry policy defaults to 10 attempts, 15 minutes, 1s base, factor 2, 60s cap', () => {
+    expect(loadConfig({}).pendingReferencePolicy).toEqual({
+      baseDelayMs: 1000, factor: 2, maxDelayMs: 60_000, maxAttempts: 10, ttlMs: 900_000,
+    });
+  });
+});
+
+describe('loadConfig PENDING_REFERENCE retry policy', () => {
+  test('reads every limit from its environment variable', () => {
+    const config = loadConfig({
+      PENDING_REFERENCE_MAX_ATTEMPTS: '3',
+      PENDING_REFERENCE_TTL_MS: '5000',
+      PENDING_REFERENCE_BACKOFF_BASE_MS: '250',
+      PENDING_REFERENCE_BACKOFF_FACTOR: '3',
+      PENDING_REFERENCE_BACKOFF_CAP_MS: '2000',
+    });
+    expect(config.pendingReferencePolicy).toEqual({ baseDelayMs: 250, factor: 3, maxDelayMs: 2000, maxAttempts: 3, ttlMs: 5000 });
+  });
+
+  test('rejects a limit that is not a positive integer, and names the variable', () => {
+    for (const name of [
+      'PENDING_REFERENCE_MAX_ATTEMPTS', 'PENDING_REFERENCE_TTL_MS', 'PENDING_REFERENCE_BACKOFF_BASE_MS',
+      'PENDING_REFERENCE_BACKOFF_FACTOR', 'PENDING_REFERENCE_BACKOFF_CAP_MS',
+    ]) {
+      for (const raw of ['0', 'abc', '1.5', '-3']) {
+        expect(() => loadConfig({ [name]: raw })).toThrow(name);
+      }
+    }
+  });
 });
 
 describe('loadConfig validation', () => {

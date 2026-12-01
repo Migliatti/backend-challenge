@@ -5,7 +5,7 @@ import {
 } from '../../domain/wallet/wager-transaction';
 import type { WalletLedgerEntry } from '../../domain/wallet/wallet-ledger-entry';
 import { FailureCode, WageringError, discloseBalanceFor } from '../../domain/wagering/failure-code';
-import { firstRetryAt } from '../../domain/wagering/pending-reference';
+import { firstRetryAt, type PendingReferencePolicy } from '../../domain/wagering/pending-reference';
 import { fromCents, toCents } from '../database/money-mapper';
 
 /**
@@ -122,6 +122,7 @@ export async function loadReference(
  */
 export async function persistOutcome(
   run: Run, tx: WagerTransaction, wallet: Wallet | undefined, entry: WalletLedgerEntry | undefined, now: Date,
+  policy: PendingReferencePolicy,
 ) {
   const balance = wallet && discloseBalanceFor(tx.failureCode) ? toCents(wallet.balance) : null;
   const pending = tx.status === WagerTransactionStatus.PendingReference;
@@ -130,7 +131,7 @@ export async function persistOutcome(
        reference_transaction_id = ?, next_reference_attempt_at = ?,
        pending_reference_since = coalesce(?, pending_reference_since) where id = ?`,
     [tx.status, tx.failureCode ?? null, tx.processedAt ?? null, balance,
-      tx.referenceTransactionId ?? null, pending ? firstRetryAt(now) : null, pending ? now : null, tx.id],
+      tx.referenceTransactionId ?? null, pending ? firstRetryAt(now, policy) : null, pending ? now : null, tx.id],
   );
   if (!wallet || !entry) return;
   await run(

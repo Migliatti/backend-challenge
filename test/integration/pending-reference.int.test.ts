@@ -40,9 +40,45 @@ const events = async (txId: string) =>
 const directions = async (txId: string) =>
   (await sql('select direction from wallet_ledger_entries where transaction_id = ?', [txId])).map((r: any) => r.direction);
 const later = (ms: number) => new Date(Date.now() + ms);
-const reprocessor = () => new PendingReferenceReprocessor(new PendingReferenceRepository(orm));
+const policy = testConfig().pendingReferencePolicy;
+const reprocessor = () => new PendingReferenceReprocessor(new PendingReferenceRepository(orm, policy), policy);
 
 describe('PENDING_REFERENCE reprocessing', () => {
+  test('a reference that arrives rejected ends the pending reversal at once, without waiting for its backoff', async () => {
+    const w = await createTestWallet(app, { amount: '100.00' });
+    const bet = body(w, 'BET', '500.00');
+    const refund = body(w, 'REFUND', '500.00', { referenceExternalTransactionId: bet.externalTransactionId });
+
+    expect(await submit(refund)).toMatchObject({ status: 202, json: { status: 'PENDING_REFERENCE' } });
+    expect((await submit(bet)).json).toMatchObject({ status: 'REJECTED', failureCode: 'INSUFFICIENT_FUNDS' });
+
+    // the first backoff slot is one second away; the reference is final now, so the reversal is due now
+    await reprocessor().runOnce(new Date());
+
+    const replay = await submit(refund);
+    expect(replay).toMatchObject({ status: 422, json: { status: 'REJECTED', failureCode: 'REFERENCE_KIND_INVALID' } });
+    expect(await balance(w.walletId)).toBe('100.00');
+    expect(await events(replay.json.transactionId)).toEqual(['WagerTransactionPendingReference', 'WagerTransactionRejected']);
+  });
+
+  test('a ROLLBACK of a WIN that would take the wallet below zero is REJECTED with REVERSAL_WOULD_OVERDRAW', async () => {
+    const w = await createTestWallet(app, { amount: '100.00' });
+    const bet = body(w, 'BET', '40.00');
+    const win = body(w, 'WIN', '25.00', { referenceExternalTransactionId: bet.externalTransactionId });
+    const rollback = body(w, 'ROLLBACK', '25.00', { referenceExternalTransactionId: win.externalTransactionId });
+
+    expect(await submit(rollback)).toMatchObject({ status: 202, json: { status: 'PENDING_REFERENCE' } });
+    expect((await submit(bet)).json).toMatchObject({ status: 'PROCESSED', balance: { amount: '60.00' } });
+    expect((await submit(win)).json).toMatchObject({ status: 'PROCESSED', balance: { amount: '85.00' } });
+    expect((await submit(body(w, 'BET', '80.00'))).json).toMatchObject({ status: 'PROCESSED', balance: { amount: '5.00' } });
+
+    await reprocessor().runOnce(later(2000));
+
+    const replay = await submit(rollback);
+    expect(replay).toMatchObject({ status: 422, json: { status: 'REJECTED', failureCode: 'REVERSAL_WOULD_OVERDRAW' } });
+    expect(await balance(w.walletId)).toBe('5.00');
+  });
+
   test('ROLLBACK delivered before its BET is applied exactly once after the BET arrives', async () => {
     const w = await createTestWallet(app, { amount: '100.00' });
     const bet = body(w, 'BET', '40.00');
@@ -55,8 +91,8 @@ describe('PENDING_REFERENCE reprocessing', () => {
     expect((await submit(bet)).json).toMatchObject({ status: 'PROCESSED', balance: { amount: '60.00' } });
 
     // two worker instances racing over the same due rows
-    const a = new PendingReferenceReprocessor(new PendingReferenceRepository(orm));
-    const b = new PendingReferenceReprocessor(new PendingReferenceRepository(orm));
+    const a = reprocessor();
+    const b = reprocessor();
     await Promise.all([a.runOnce(later(2000)), b.runOnce(later(2000)), a.runOnce(later(2000))]);
 
     const replay = await submit(rollback);
@@ -153,7 +189,7 @@ describe('PENDING_REFERENCE reprocessing', () => {
   test('a claimed row is leased: another claim does not return it until the lease runs out', async () => {
     const w = await createTestWallet(app, { amount: '100.00' });
     const { json } = await submit(body(w, 'REFUND', '10.00', { referenceExternalTransactionId: randomUUID() }));
-    const repo = new PendingReferenceRepository(orm);
+    const repo = new PendingReferenceRepository(orm, policy);
     const t = Date.now();
     const at = (ms: number) => new Date(t + ms);
     const ours = (rows: { id: string }[]) => rows.some((r) => r.id === json.transactionId);

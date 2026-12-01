@@ -4,6 +4,7 @@ import type { AppConfig } from '../../config';
 import { APP_CONFIG } from '../../tokens';
 import type { Money } from '../../domain/money/money';
 import { WagerTransaction, WagerTransactionStatus } from '../../domain/wallet/wager-transaction';
+import type { PendingReferencePolicy } from '../../domain/wagering/pending-reference';
 import { applyTransaction } from '../../domain/wagering/apply-transaction';
 import { FailureCode, WageringError, discloseBalanceFor } from '../../domain/wagering/failure-code';
 import { WagerTransactionRejected, eventsForTransaction } from '../../domain/events/integration-event';
@@ -42,12 +43,14 @@ export interface InboxReceipt {
 @Injectable()
 export class WageringRepository {
   private readonly lockTimeoutMs: number;
+  private readonly pendingPolicy: PendingReferencePolicy;
 
   constructor(
     private readonly orm: MikroORM,
-    @Inject(APP_CONFIG) config: Pick<AppConfig, 'wagerLockTimeoutMs'>,
+    @Inject(APP_CONFIG) config: Pick<AppConfig, 'wagerLockTimeoutMs' | 'pendingReferencePolicy'>,
   ) {
     this.lockTimeoutMs = config.wagerLockTimeoutMs;
+    this.pendingPolicy = config.pendingReferencePolicy;
   }
 
   async submitTransaction(tx: WagerTransaction, now: Date, inbox?: InboxReceipt): Promise<SubmissionResult> {
@@ -97,7 +100,8 @@ export class WageringRepository {
       if (inserted.length === 0) return undefined; // duplicate: resolved below, outside this tx
 
       if (!wallet) {
-        await persistOutcome(run, tx, undefined, undefined, now);
+        await persistOutcome(run, tx, undefined, undefined, now, this.pendingPolicy);
+        await wakePendingDependents(run, tx, now);
         await enqueueOutbox(run, [WagerTransactionRejected.from(tx, { correlationId: tx.idempotencyKey, at: now })]);
         return {
           transactionId: tx.id, status: tx.status, balance: undefined, failureCode: tx.failureCode,
@@ -106,7 +110,7 @@ export class WageringRepository {
       }
       const reversal = await loadReference(run, tx);
       const { entry } = this.apply(wallet, tx, { at: now, ...reversal });
-      await persistOutcome(run, tx, wallet, entry, now);
+      await persistOutcome(run, tx, wallet, entry, now, this.pendingPolicy);
       await wakePendingDependents(run, tx, now);
       await enqueueOutbox(run, eventsForTransaction(tx, wallet, entry, { correlationId: tx.idempotencyKey, at: now }));
       return {
@@ -143,6 +147,7 @@ export class WageringRepository {
           String(w.balance_cents), tx.createdAt],
       );
       if (inserted.length === 0) return undefined;
+      await wakePendingDependents(run, failed, now);
       if (inbox) {
         await run(
           `insert into inbox_messages (consumer_name, message_id, payload_hash, received_at, processed_at)
