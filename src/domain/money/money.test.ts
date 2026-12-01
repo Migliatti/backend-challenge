@@ -33,7 +33,7 @@ describe("Money", () => {
     expect(a.compare(b)).toBe(-1);
     expect(b.compare(a)).toBe(1);
     expect(a.compare(Money.from("10.00", "BRL"))).toBe(0);
-    expect(a.lessThan(b)).toBe(true);
+    expect(a.isLessThan(b)).toBe(true);
     expect(b.greaterThan(a)).toBe(true);
     expect(a.greaterThanOrEqual(Money.from("10.0", "BRL"))).toBe(true);
     expect(a.equals(Money.from("10.00", "BRL"))).toBe(true);
@@ -74,13 +74,79 @@ describe("Money", () => {
     expect(Money.from("0.01", "BRL").negate().isPositive()).toBe(false);
   });
 
-  test("isLessThan compares like lessThan", () => {
+  test("isLessThan compares amounts in both directions", () => {
     const a = Money.from("10", "BRL");
     const b = Money.from("10.01", "BRL");
     expect(a.isLessThan(b)).toBe(true);
     expect(b.isLessThan(a)).toBe(false);
     expect(a.isLessThan(Money.from("10.00", "BRL"))).toBe(false);
-    expect(a.isLessThan(b)).toBe(a.lessThan(b));
+    expect(Money.fromMinorUnits(-1n, "BRL").isLessThan(Money.zero("BRL"))).toBe(true);
+  });
+
+  test("lessThan alias is removed", () => {
+    expect((Money.zero("BRL") as unknown as { lessThan?: unknown }).lessThan).toBeUndefined();
+  });
+
+  test("fromMinorUnits builds the same amount as the decimal string", () => {
+    expect(Money.fromMinorUnits(2500n, "BRL").equals(Money.from("25.00", "BRL"))).toBe(true);
+    expect(Money.fromMinorUnits(5n, "BRL").toString()).toBe("0.05");
+    expect(Money.fromMinorUnits(0n, "BRL").toString()).toBe("0.00");
+  });
+
+  test("toMinorUnits returns the integer cents", () => {
+    expect(Money.from("25", "BRL").toMinorUnits()).toBe(2500n);
+    expect(Money.from("0.05", "BRL").toMinorUnits()).toBe(5n);
+    expect(Money.zero("BRL").toMinorUnits()).toBe(0n);
+  });
+
+  test.each([-150n, -5n, -1n, -9_999_999_999_999_999_999n])(
+    "negative minor units %p round-trip exactly",
+    (units) => {
+      const m = Money.fromMinorUnits(units, "BRL");
+      expect(m.isNegative()).toBe(true);
+      expect(m.toMinorUnits()).toBe(units);
+      expect(Money.fromMinorUnits(m.toMinorUnits(), "BRL").equals(m)).toBe(true);
+    },
+  );
+
+  test("negative minor units render with a sign and two decimals", () => {
+    expect(Money.fromMinorUnits(-150n, "BRL").toString()).toBe("-1.50");
+    expect(Money.fromMinorUnits(-5n, "BRL").toString()).toBe("-0.05");
+    expect(Money.fromMinorUnits(-5n, "BRL").toJSON()).toEqual({ amount: "-0.05", currency: "BRL" });
+  });
+
+  test("fromMinorUnits validates the currency", () => {
+    expect(() => Money.fromMinorUnits(1n, "brl")).toThrow(InvalidMoneyError);
+  });
+
+  test("add and subtract never mutate their operands", () => {
+    const a = Money.from("5.00", "BRL");
+    const b = Money.from("1.25", "BRL");
+    const n = Money.fromMinorUnits(-75n, "BRL");
+
+    expect(a.add(b).toString()).toBe("6.25");
+    expect(a.subtract(b).toString()).toBe("3.75");
+    expect(b.subtract(a).toString()).toBe("-3.75");
+    expect(n.add(a).toString()).toBe("4.25");
+    expect(a.subtract(n).toString()).toBe("5.75");
+
+    expect(a.toString()).toBe("5.00");
+    expect(b.toString()).toBe("1.25");
+    expect(n.toString()).toBe("-0.75");
+    expect(a.toMinorUnits()).toBe(500n);
+    expect(b.toMinorUnits()).toBe(125n);
+    expect(n.toMinorUnits()).toBe(-75n);
+  });
+
+  test("add and subtract do not mutate operands when the result is reused", () => {
+    const a = Money.from("2.00", "BRL");
+    const b = Money.from("3.00", "BRL");
+    const sum = a.add(b);
+    const diff = sum.subtract(b);
+    expect(diff.equals(a)).toBe(true);
+    expect(a.toString()).toBe("2.00");
+    expect(b.toString()).toBe("3.00");
+    expect(sum.toString()).toBe("5.00");
   });
 
   test("isLessThan throws a domain error across currencies", () => {

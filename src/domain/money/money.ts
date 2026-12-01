@@ -42,6 +42,16 @@ export class Money {
     return new Money(0n, Money.checkCurrency(currency));
   }
 
+  /** Builds an amount from integer minor units (cents). Negative values are allowed. */
+  static fromMinorUnits(units: bigint, currency: string): Money {
+    return new Money(units, Money.checkCurrency(currency));
+  }
+
+  /** Integer minor units (cents) of this amount; negative when the amount is negative. */
+  toMinorUnits(): bigint {
+    return this.cents;
+  }
+
   private static checkCurrency(currency: string): string {
     if (!CURRENCY_RE.test(currency)) throw new InvalidMoneyError(`Invalid currency: "${currency}"`);
     return currency;
@@ -76,11 +86,6 @@ export class Money {
 
   isLessThan(other: Money): boolean {
     return this.compare(other) === -1;
-  }
-
-  /** Alias of isLessThan, kept for existing callers. */
-  lessThan(other: Money): boolean {
-    return this.isLessThan(other);
   }
 
   negate(): Money {
