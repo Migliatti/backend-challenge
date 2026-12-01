@@ -4,9 +4,9 @@
 
 **Blocked by:** 04
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] WIN gera exatamente um CREDIT e incrementa `version`
-- [ ] LOSS não altera saldo, `version` nem ledger
-- [ ] Idempotência e replay funcionam para ambos
-- [ ] Testes de unidade das regras
+- [x] WIN gera exatamente um CREDIT e incrementa `version`
+- [x] LOSS não altera saldo, `version` nem ledger
+- [x] Idempotência e replay funcionam para ambos
+- [x] Testes de unidade das regras

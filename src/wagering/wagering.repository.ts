@@ -3,7 +3,7 @@ import { MikroORM, type EntityManager } from '@mikro-orm/postgresql';
 import { Money } from '../domain/money/money';
 import { Wallet } from '../domain/wallet/wallet';
 import { WagerTransaction, WagerTransactionStatus } from '../domain/wallet/wager-transaction';
-import { applyBet } from '../domain/wagering/apply-bet';
+import { applyTransaction } from '../domain/wagering/apply-transaction';
 import { FailureCode, WageringError } from '../domain/wagering/failure-code';
 import { eventsForTransaction } from '../domain/events/integration-event';
 import { enqueueOutbox } from '../outbox/outbox.publisher';
@@ -55,7 +55,7 @@ export class WageringRepository {
       );
       if (inserted.length === 0) return undefined; // duplicate: resolved below, outside this tx
 
-      const { entry } = applyBet(wallet, tx, { at: now });
+      const { entry } = applyTransaction(wallet, tx, { at: now });
       await run(
         `update wager_transactions set status = ?, failure_code = ?, processed_at = ?, result_balance_cents = ? where id = ?`,
         [tx.status, tx.failureCode ?? null, tx.processedAt ?? null, toCents(wallet.balance), tx.id],
