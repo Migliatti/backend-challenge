@@ -2,16 +2,18 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import { MikroORM } from '@mikro-orm/postgresql';
 import {
-  DeleteMessageCommand, GetQueueUrlCommand, ReceiveMessageCommand, SendMessageCommand, SQSClient,
+  DeleteMessageCommand, ReceiveMessageCommand, SendMessageCommand, SQSClient,
 } from '@aws-sdk/client-sqs';
 import { ormConfig } from '../src/database/mikro-orm.config';
 import { WageringRepository } from '../src/wagering/wagering.repository';
 import { WagerTransactionConsumer } from '../src/wagering/wagering.consumer';
 import { FailureCode, WageringError } from '../src/domain/wagering/failure-code';
-import { createTestWallet, startApp, testConfig, type RunningApp, type TestWallet, assertLedgerInvariant } from './harness';
+import {
+  createTestQueues, createTestWallet, startApp, testConfig, type RunningApp, type TestWallet, assertLedgerInvariant,
+} from './harness';
 
 const config = { ...testConfig(), outboxPollMs: 0 };
-const DLQ = 'wager-transactions-dlq.fifo';
+let DLQ: string;
 let app: RunningApp;
 let orm: MikroORM;
 let sqs: SQSClient;
@@ -26,8 +28,11 @@ beforeAll(async () => {
     region: config.awsRegion, endpoint: config.sqsEndpoint,
     credentials: { accessKeyId: 'test', secretAccessKey: 'test' },
   });
-  queueUrl = (await sqs.send(new GetQueueUrlCommand({ QueueName: config.sqsQueueName }))).QueueUrl!;
-  dlqUrl = (await sqs.send(new GetQueueUrlCommand({ QueueName: DLQ }))).QueueUrl!;
+  const q = await createTestQueues(sqs);
+  config.sqsQueueName = q.queueName;
+  DLQ = q.dlqName;
+  queueUrl = q.queueUrl;
+  dlqUrl = q.dlqUrl;
 });
 afterAll(async () => {
   await app?.close();

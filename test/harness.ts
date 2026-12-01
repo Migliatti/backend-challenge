@@ -1,6 +1,7 @@
 import 'reflect-metadata';
 import { randomUUID } from 'node:crypto';
 import type { INestApplication } from '@nestjs/common';
+import { CreateQueueCommand, GetQueueAttributesCommand, type SQSClient } from '@aws-sdk/client-sqs';
 import { createApp } from '../src/app.factory';
 import { loadConfig, type AppConfig } from '../src/config';
 import { ensureInfra } from './infra';
@@ -20,6 +21,37 @@ export function testConfig(): AppConfig {
 
 // Fail fast with a clear hint when containers are not running.
 await ensureInfra(testConfig());
+
+export interface TestQueues {
+  queueName: string;
+  dlqName: string;
+  queueUrl: string;
+  dlqUrl: string;
+}
+
+/**
+ * Creates a FIFO queue + DLQ unique to the calling test file. Tests that consume
+ * from SQS must not share the default queue: LocalStack keeps a killed client's
+ * long-poll open server-side, and it silently swallows the next message sent to
+ * that queue (it stays in flight for the visibility timeout).
+ */
+export async function createTestQueues(sqs: SQSClient): Promise<TestQueues> {
+  const id = randomUUID().slice(0, 8);
+  const dlqName = `test-${id}-dlq.fifo`;
+  const queueName = `test-${id}.fifo`;
+  const fifo = { FifoQueue: 'true', ContentBasedDeduplication: 'false' };
+  const dlqUrl = (await sqs.send(new CreateQueueCommand({ QueueName: dlqName, Attributes: fifo }))).QueueUrl!;
+  const dlqArn = (await sqs.send(new GetQueueAttributesCommand({ QueueUrl: dlqUrl, AttributeNames: ['QueueArn'] })))
+    .Attributes!.QueueArn!;
+  const queueUrl = (await sqs.send(new CreateQueueCommand({
+    QueueName: queueName,
+    Attributes: {
+      ...fifo, VisibilityTimeout: '30',
+      RedrivePolicy: JSON.stringify({ deadLetterTargetArn: dlqArn, maxReceiveCount: '5' }),
+    },
+  }))).QueueUrl!;
+  return { queueName, dlqName, queueUrl, dlqUrl };
+}
 
 export interface RunningApp {
   url: string;

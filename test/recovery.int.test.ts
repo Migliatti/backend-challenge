@@ -4,12 +4,12 @@ import { createServer } from 'node:net';
 import type { Subprocess } from 'bun';
 import { MikroORM } from '@mikro-orm/postgresql';
 import {
-  ChangeMessageVisibilityCommand, DeleteMessageCommand, GetQueueUrlCommand, SendMessageCommand, SQSClient,
+  ChangeMessageVisibilityCommand, DeleteMessageCommand, GetQueueAttributesCommand, SendMessageCommand, SQSClient,
 } from '@aws-sdk/client-sqs';
 import { ormConfig } from '../src/database/mikro-orm.config';
 import { WageringRepository } from '../src/wagering/wagering.repository';
 import { WagerTransactionConsumer } from '../src/wagering/wagering.consumer';
-import { assertLedgerInvariant, testConfig } from './harness';
+import { assertLedgerInvariant, createTestQueues, testConfig } from './harness';
 
 /**
  * Ticket 13: recovery after crashes. Real app processes are SIGKILLed mid-flight
@@ -35,7 +35,7 @@ async function spawnApp(env: Record<string, string> = {}) {
   const proc = Bun.spawn(['bun', 'run', 'src/main.ts'], {
     env: {
       ...process.env, PORT: String(port), DATABASE_URL: cfg.databaseUrl, SQS_ENDPOINT: cfg.sqsEndpoint,
-      SQS_CONSUMER_ENABLED: 'false', ...env,
+      SQS_QUEUE_NAME: cfg.sqsQueueName, SQS_DLQ_NAME: cfg.sqsDlqName, SQS_CONSUMER_ENABLED: 'false', ...env,
     },
     stdout: 'ignore',
     stderr: 'ignore',
@@ -63,7 +63,10 @@ beforeAll(async () => {
   sqs = new SQSClient({
     region: cfg.awsRegion, endpoint: cfg.sqsEndpoint, credentials: { accessKeyId: 'test', secretAccessKey: 'test' },
   });
-  queueUrl = (await sqs.send(new GetQueueUrlCommand({ QueueName: cfg.sqsQueueName }))).QueueUrl!;
+  const q = await createTestQueues(sqs);
+  cfg.sqsQueueName = q.queueName;
+  cfg.sqsDlqName = q.dlqName;
+  queueUrl = q.queueUrl;
 });
 
 afterEach(async () => {
@@ -143,7 +146,13 @@ describe('recovery', () => {
 
     // A restarted instance with the real consumer picks up the redelivery.
     await spawnApp({ SQS_CONSUMER_ENABLED: 'true' });
-    await Bun.sleep(4000); // restarted consumer receives the redelivery; the inbox makes it a no-op
+    // Prove the redelivery was actually consumed (acked → gone from our own queue), not just never seen.
+    await waitFor(async () => {
+      const a = (await sqs.send(new GetQueueAttributesCommand({
+        QueueUrl: queueUrl, AttributeNames: ['ApproximateNumberOfMessages', 'ApproximateNumberOfMessagesNotVisible'],
+      }))).Attributes!;
+      return a.ApproximateNumberOfMessages === '0' && a.ApproximateNumberOfMessagesNotVisible === '0';
+    }, 20_000);
     expect(await walletState(w.walletId)).toEqual({ balance: '9000', debits: 1 });
     expect(await sql(`select 1 from wager_transactions where idempotency_key = ?`, [msg.data.idempotencyKey])).toHaveLength(1);
   }, 30_000);

@@ -1,11 +1,11 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import { MikroORM } from '@mikro-orm/postgresql';
-import { DeleteMessageCommand, GetQueueUrlCommand, ReceiveMessageCommand, SQSClient } from '@aws-sdk/client-sqs';
+import { DeleteMessageCommand, ReceiveMessageCommand, SQSClient } from '@aws-sdk/client-sqs';
 import { ormConfig } from '../src/database/mikro-orm.config';
 import { OutboxPublisher, SqsEventSink, type EventSink } from '../src/outbox/outbox.publisher';
 import type { OutboxMessage } from '../src/domain/events/outbox-message';
-import { startApp, testConfig, type RunningApp, assertLedgerInvariant } from './harness';
+import { createTestQueues, startApp, testConfig, type RunningApp, assertLedgerInvariant } from './harness';
 
 const config = { ...testConfig(), outboxPollMs: 0 };
 let app: RunningApp;
@@ -124,9 +124,10 @@ describe('transactional outbox', () => {
       region: config.awsRegion, endpoint: config.sqsEndpoint,
       credentials: { accessKeyId: 'test', secretAccessKey: 'test' },
     });
-    const sink = new SqsEventSink(sqs, config.sqsEventsQueueName);
+    // Own events queue: the shared one collects every test app's events, so ours could sit past the read window.
+    const { queueName: eventsQueue, queueUrl: QueueUrl } = await createTestQueues(sqs);
+    const sink = new SqsEventSink(sqs, eventsQueue);
     await new OutboxPublisher(orm, sink, { batchSize: 1000 }).publishBatch(new Date(Date.now() + 10 * 60_000));
-    const { QueueUrl } = await sqs.send(new GetQueueUrlCommand({ QueueName: config.sqsEventsQueueName }));
     const seen = new Set<string>();
     for (let i = 0; i < 10 && ids.some((id) => !seen.has(id)); i++) {
       const out = await sqs.send(new ReceiveMessageCommand({ QueueUrl, MaxNumberOfMessages: 10, WaitTimeSeconds: 1 }));
