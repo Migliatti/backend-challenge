@@ -39,6 +39,8 @@ export enum FailureCode {
   AlreadyReversed = 'ALREADY_REVERSED',
   /** A reversal would leave the wallet negative (distinct from BET's INSUFFICIENT_FUNDS). */
   ReversalInsufficientFunds = 'REVERSAL_INSUFFICIENT_FUNDS',
+  /** The reversal's reference never arrived within the PENDING_REFERENCE retry limit/TTL. */
+  ReferenceNotFound = 'REFERENCE_NOT_FOUND',
   // TRANSIENT_FAILURE
   TransientFailure = 'TRANSIENT_FAILURE',
   // PERMANENT_FAILURE
@@ -83,6 +85,7 @@ export const OUTCOME_BY_FAILURE_CODE: Readonly<Record<FailureCode, OutcomeClass>
   [FailureCode.ReferenceAmountMismatch]: OutcomeClass.BusinessRejection,
   [FailureCode.AlreadyReversed]: OutcomeClass.BusinessRejection,
   [FailureCode.ReversalInsufficientFunds]: OutcomeClass.BusinessRejection,
+  [FailureCode.ReferenceNotFound]: OutcomeClass.BusinessRejection,
   [FailureCode.TransientFailure]: OutcomeClass.TransientFailure,
   [FailureCode.InternalError]: OutcomeClass.PermanentFailure,
 });

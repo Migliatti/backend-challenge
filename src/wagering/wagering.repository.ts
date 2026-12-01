@@ -7,6 +7,7 @@ import { applyTransaction } from '../domain/wagering/apply-transaction';
 import { FailureCode, WageringError } from '../domain/wagering/failure-code';
 import { eventsForTransaction } from '../domain/events/integration-event';
 import { enqueueOutbox } from '../outbox/outbox.publisher';
+import { schedulePendingReference } from './pending-reference.reprocessor';
 
 export interface SubmissionResult {
   transactionId: string;
@@ -63,6 +64,7 @@ export class WageringRepository {
         [tx.status, tx.failureCode ?? null, tx.processedAt ?? null, toCents(wallet.balance),
           tx.referenceTransactionId ?? null, tx.id],
       );
+      await schedulePendingReference(run, tx, now);
       if (entry) {
         await run(
           `insert into wallet_ledger_entries (id, wallet_id, transaction_id, direction, amount_cents, currency,
