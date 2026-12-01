@@ -10,7 +10,7 @@ type Opts = {
   newId?: () => string;
   /** REFUND/ROLLBACK: the transaction resolved by (providerId, referenceExternalTransactionId). */
   reference?: WagerTransaction;
-  /** REFUND/ROLLBACK: whether a PROCESSED reversal of the same kind already exists for the reference. */
+  /** REFUND/ROLLBACK: whether a PROCESSED reversal of any kind (REFUND or ROLLBACK) already exists for the reference. */
   alreadyReversed?: boolean;
 };
 
