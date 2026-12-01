@@ -47,10 +47,13 @@ export class ObservabilityController {
     const calculated = BigInt(row.calc);
     const consistent = stored === calculated;
     const checkedEntries = Number(row.n);
-    metrics.inc('reconciliations_total');
+    metrics.walletReconciliations.inc();
     if (!consistent) {
-      metrics.inc('reconciliation_divergences_total');
-      log('error', 'reconciliation.divergence', { walletId, consistent, checkedEntries });
+      metrics.walletReconciliationDivergence.inc();
+      // The sign of the difference only: the balances and the amount never reach the log. No errorClass: nothing is classified.
+      log('error', 'reconciliation.divergence', {
+        walletId, consistent, checkedEntries, differenceSign: stored > calculated ? 'positive' : 'negative',
+      });
     }
     return {
       walletId,

@@ -33,7 +33,9 @@ export class OutboxMessage {
   }
 
   static rehydrate(s: OutboxMessageState): OutboxMessage {
-    return new OutboxMessage(s.id, s.aggregateId, s.eventType, s.payload, s.occurredAt, s.attempts, s.nextAttemptAt, s.publishedAt);
+    return new OutboxMessage(
+      s.id, s.aggregateId, s.eventType, s.payload, s.occurredAt, s.attempts, s.nextAttemptAt, s.publishedAt,
+    );
   }
 
   get attempts(): number { return this._attempts; }

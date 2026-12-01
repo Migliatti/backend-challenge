@@ -160,3 +160,26 @@ describe('loadConfig validation', () => {
     expect(message).toContain('DATABASE_URL');
   });
 });
+
+describe('loadConfig logging', () => {
+  test('LOG_LEVEL defaults to info, and to silent under NODE_ENV=test (keeps test output readable)', () => {
+    expect(loadConfig({}).logLevel).toBe('info');
+    expect(loadConfig({ NODE_ENV: 'test' }).logLevel).toBe('silent');
+    expect(loadConfig({ NODE_ENV: 'test', LOG_LEVEL: 'debug' }).logLevel).toBe('debug');
+  });
+
+  test('accepts each pino level name and rejects anything else, naming the variable', () => {
+    for (const LOG_LEVEL of ['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']) {
+      expect(loadConfig({ LOG_LEVEL }).logLevel).toBe(LOG_LEVEL as never);
+    }
+    expect(() => loadConfig({ LOG_LEVEL: 'verbose' })).toThrow(/LOG_LEVEL/);
+  });
+
+  test('INSTANCE_ID defaults to a fresh id per boot and must be safe to log', () => {
+    const a = loadConfig({}).instanceId;
+    expect(a).toMatch(/^[0-9a-f-]{36}$/);
+    expect(loadConfig({}).instanceId).not.toBe(a);
+    expect(loadConfig({ INSTANCE_ID: 'api-1' }).instanceId).toBe('api-1');
+    expect(() => loadConfig({ INSTANCE_ID: 'bad id with spaces' })).toThrow(/INSTANCE_ID/);
+  });
+});

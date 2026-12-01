@@ -12,8 +12,8 @@ const SUPPORTED_KINDS = new Set<string>([
 const REFERENCE_KINDS = new Set<string>([WagerTransactionKind.Refund, WagerTransactionKind.Rollback]);
 
 /**
- * Parses a submitted body (HTTP or SQS data) into a WagerTransaction. Throws WageringError VALIDATION_ERROR for
- * anything the provider must fix; it is shared by the HTTP controller and the SQS consumer.
+ * Builds the Wager Transaction of a submission, whichever channel it came from (HTTP body or SQS
+ * envelope data). Invalid input is a VALIDATION_ERROR and nothing is persisted.
  */
 export function parseTransaction(key: string | undefined, body: unknown): WagerTransaction {
   const invalid = (msg: string) => new WageringError(FailureCode.ValidationError, msg);

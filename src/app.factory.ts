@@ -10,6 +10,7 @@ import type { NextFunction, Request, Response } from 'express';
 import type { AppConfig, Role } from './config';
 import { correlationIdFrom, runWithCorrelationId } from './infrastructure/observability/correlation';
 import { createJsonLogger, PinoLoggerService } from './infrastructure/observability/nest-logger';
+import { setProcessLogger } from './infrastructure/observability/logger';
 import { ormConfig } from './infrastructure/database/mikro-orm.config';
 import { HealthController } from './interface/health/health.controller';
 import { WalletsController } from './interface/wallets/wallets.controller';
@@ -34,11 +35,21 @@ interface RoleModule {
 }
 
 /**
- * Composition of the PENDING_REFERENCE reprocessor: the Postgres store (with the wallet lock timeout) and
- * the settings from config. Used by the pending-worker role and by the integration tests that drive a sweep.
+ * The Postgres store of the PENDING_REFERENCE worker (with the wallet lock timeout). One instance per
+ * process: the pending-worker role shares it between its sweeps and its gauge sampling.
  */
-export function createPendingReferenceReprocessor(orm: MikroORM, config: AppConfig): PendingReferenceReprocessor {
-  return new PendingReferenceReprocessor(new PendingReferenceRepository(orm, config.wagerLockTimeoutMs), {
+export function createPendingReferenceRepository(orm: MikroORM, config: AppConfig): PendingReferenceRepository {
+  return new PendingReferenceRepository(orm, config.wagerLockTimeoutMs);
+}
+
+/**
+ * Composition of the PENDING_REFERENCE reprocessor over a given store, with the settings from config.
+ * Used by the pending-worker role and by the integration tests that drive a sweep.
+ */
+export function createPendingReferenceReprocessor(
+  reference: PendingReferenceRepository, config: AppConfig,
+): PendingReferenceReprocessor {
+  return new PendingReferenceReprocessor(reference, {
     policy: config.pendingReferencePolicy,
     batchSize: config.pendingReferenceBatchSize,
     leaseMs: config.pendingReferenceLeaseMs,
@@ -59,7 +70,12 @@ const ROLE_MODULES: Record<Role, RoleModule> = {
   'pending-worker': {
     controllers: [],
     providers: [
-      { provide: PendingReferenceReprocessor, useFactory: createPendingReferenceReprocessor, inject: [MikroORM, APP_CONFIG] },
+      { provide: PendingReferenceRepository, useFactory: createPendingReferenceRepository, inject: [MikroORM, APP_CONFIG] },
+      {
+        provide: PendingReferenceReprocessor,
+        useFactory: createPendingReferenceReprocessor,
+        inject: [PendingReferenceRepository, APP_CONFIG],
+      },
       PendingReferenceWorker,
     ],
   },
@@ -100,7 +116,9 @@ export async function createApp(
   config: AppConfig,
   options: { logger?: LoggerService | LogLevel[] | false } = {},
 ): Promise<INestApplication> {
-  const logger = options.logger === undefined ? new PinoLoggerService(createJsonLogger()) : options.logger;
+  const processLogger = createJsonLogger({ role: config.role, instanceId: config.instanceId, level: config.logLevel });
+  setProcessLogger(processLogger);
+  const logger = options.logger === undefined ? new PinoLoggerService(processLogger) : options.logger;
   const app = await NestFactory.create(AppModule.forConfig(config), { logger });
   // Every response carries the request's correlation id; logs written while handling it carry it too.
   app.use((req: Request, res: Response, next: NextFunction) => {

@@ -29,6 +29,9 @@ export interface InboxReceipt {
   messageId: string;
 }
 
+/** Where a submission came from: the HTTP API, or the queue consumer (which always carries an InboxReceipt). */
+export type SubmissionChannel = 'http' | 'sqs';
+
 /** What a submission's decision sees: the wallet (undefined when it does not exist) and the transaction. */
 export interface SubmissionDecisionContext {
   readonly wallet: Wallet | undefined;
@@ -69,7 +72,9 @@ export interface WagerSubmissionStore {
    * by its key may still run `decide` on in-memory copies before that is noticed, so `decide` must have no effect
    * outside the objects it is given.
    */
-  apply(tx: WagerTransaction, now: Date, decide: SubmissionDecision, inbox?: InboxReceipt): Promise<{ balance?: Money } | undefined>;
+  apply(
+    tx: WagerTransaction, now: Date, channel: SubmissionChannel, decide: SubmissionDecision, inbox?: InboxReceipt,
+  ): Promise<{ balance?: Money } | undefined>;
   /**
    * Records `failed` (already FAILED) in its own transaction, with the wallet's balance and no ledger entry.
    * Resolves to undefined when the wallet is missing or the transaction or inbox message already exists.
@@ -85,32 +90,26 @@ export interface WagerSubmissionStore {
 }
 
 /**
- * What the transport adds to a submission, for its own logs and timing. Both fields exist only to keep the
- * adapters' output identical to what they logged before the use case existed; the use case needs neither.
- *   - `transportMessageId`: the queue's MessageId (SQS). A failure is then reported with it as `messageId` and
- *     without a correlationId, which is what the consumer logged, so it joins sqs.retry and sqs.dlq. Absent
- *     (HTTP), a failure is reported under the Idempotency-Key. A success is reported under the envelope's
- *     messageId (`InboxReceipt.messageId`) either way. So one SQS submission can log two ids: the envelope's on
- *     wager.processed and the transport's on wager.failed.
- *   - `startedAt`: when the caller began its work (for HTTP, before parsing). The success duration counts from it,
- *     as the HTTP adapter logged it. Absent, it counts from the call.
+ * What the transport adds to a submission, for its own timing. The HTTP adapter starts the clock before it parses
+ * the body, as it always did; absent, the clock starts at the call. Logs and metrics are the adapters' (see
+ * SubmissionObserver), so nothing else is passed here.
  */
 export interface SubmissionCall {
-  transportMessageId?: string;
   startedAt?: number;
 }
 
-/** The fields a log line carries for a submission. `correlationId` is the Idempotency-Key; see SubmissionCall for `messageId`. */
-export interface SubmissionTrace {
-  correlationId?: string;
-  messageId?: string;
-}
-
+/**
+ * Receives the outcome of every submission. The infrastructure adapter behind it records the metrics and the
+ * structured log (the same functions the PENDING_REFERENCE worker uses); the use case only reports what happened.
+ */
 export interface SubmissionObserver {
-  /** A submission resolved to a result: applied, rejected, failed, or a replay of one of these. */
-  resolved(result: SubmissionResult, trace: SubmissionTrace & { walletId: string; providerId: string; durationMs: number }): void;
+  /**
+   * A submission resolved to a result: applied, rejected, failed, or a replay of one of these. `tx` is the
+   * submitted transaction (its kind and ids label the outcome); `startedAt` is the clock the duration counts from.
+   */
+  resolved(result: SubmissionResult, tx: WagerTransaction, trace: { channel: SubmissionChannel; startedAt: number }): void;
   /** A submission ended in an error. `error` is what was raised, before classification. */
-  failed(error: unknown, trace: SubmissionTrace): void;
+  failed(error: unknown, trace: { channel: SubmissionChannel }): void;
 }
 
 export interface WagerSubmissionSettings {
@@ -139,29 +138,26 @@ export class WagerSubmission {
   async submitTransaction(
     tx: WagerTransaction, now: Date, inbox?: InboxReceipt, call: SubmissionCall = {},
   ): Promise<SubmissionResult> {
+    // A queue message always carries its inbox receipt; an HTTP submission never does.
+    const channel: SubmissionChannel = inbox ? 'sqs' : 'http';
     const startedAt = call.startedAt ?? performance.now();
     let result: SubmissionResult;
     try {
-      result = (await this.attempt(tx, now, inbox)) ?? (await this.resolveDuplicate(tx));
+      result = (await this.attempt(tx, now, channel, inbox)) ?? (await this.resolveDuplicate(tx));
     } catch (err) {
-      // Only the transport's own fields, as the adapter logged them: SQS by MessageId, HTTP by Idempotency-Key.
-      const failure: SubmissionTrace = 'transportMessageId' in call
-        ? { messageId: call.transportMessageId }
-        : { correlationId: tx.idempotencyKey };
-      this.observer.failed(err, failure);
+      this.observer.failed(err, { channel });
       throw err;
     }
-    this.observer.resolved(result, {
-      correlationId: tx.idempotencyKey, messageId: inbox?.messageId, walletId: tx.walletId, providerId: tx.providerId,
-      durationMs: Math.round(performance.now() - startedAt),
-    });
+    this.observer.resolved(result, tx, { channel, startedAt });
     return result;
   }
 
   /** The result of this attempt, or undefined when the transaction is a duplicate. Rethrows what it cannot record. */
-  private async attempt(tx: WagerTransaction, now: Date, inbox?: InboxReceipt): Promise<SubmissionResult | undefined> {
+  private async attempt(
+    tx: WagerTransaction, now: Date, channel: SubmissionChannel, inbox?: InboxReceipt,
+  ): Promise<SubmissionResult | undefined> {
     try {
-      return await this.process(tx, now, inbox);
+      return await this.process(tx, now, channel, inbox);
     } catch (err) {
       if (this.store.classify(err).code !== FailureCode.PermanentProcessingError) throw err;
       // README 6.3: the processing transaction has rolled back; FAILED is recorded on its own. If that fails too,
@@ -170,8 +166,10 @@ export class WagerSubmission {
     }
   }
 
-  private async process(tx: WagerTransaction, now: Date, inbox?: InboxReceipt): Promise<SubmissionResult | undefined> {
-    const written = await this.store.apply(tx, now, this.decide(now), inbox);
+  private async process(
+    tx: WagerTransaction, now: Date, channel: SubmissionChannel, inbox?: InboxReceipt,
+  ): Promise<SubmissionResult | undefined> {
+    const written = await this.store.apply(tx, now, channel, this.decide(now), inbox);
     if (!written) return undefined;
     return {
       transactionId: tx.id, status: tx.status, balance: written.balance, failureCode: tx.failureCode,

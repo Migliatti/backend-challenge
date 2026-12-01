@@ -61,7 +61,7 @@ describe('PostgresWagerSubmissionStore: apply', () => {
   test('writes the transaction, its ledger entry and the wallet, and returns the balance after', async () => {
     const w = await createTestWallet(app);
     const tx = bet(w);
-    const written = await store().apply(tx, NOW, decideBet);
+    const written = await store().apply(tx, NOW, 'http', decideBet);
     expect(written?.balance?.toString()).toBe('90.00');
     const [row] = await sql('select status, result_balance_cents from wager_transactions where id = ?', [tx.id]);
     expect(row).toMatchObject({ status: 'PROCESSED', result_balance_cents: '9000' });
@@ -71,9 +71,9 @@ describe('PostgresWagerSubmissionStore: apply', () => {
   test('a second transaction with the same Idempotency-Key is a duplicate: undefined, and writes nothing', async () => {
     const w = await createTestWallet(app);
     const tx = bet(w, { key: `provider-a:${randomUUID()}` });
-    await store().apply(tx, NOW, decideBet);
+    await store().apply(tx, NOW, 'http', decideBet);
     const again = bet(w, { key: tx.idempotencyKey });
-    expect(await store().apply(again, NOW, decideBet)).toBeUndefined();
+    expect(await store().apply(again, NOW, 'http', decideBet)).toBeUndefined();
     expect(await sql('select 1 from wager_transactions where id = ?', [again.id])).toHaveLength(0);
     expect(await sql('select 1 from wallet_ledger_entries where transaction_id = ?', [again.id])).toHaveLength(0);
     const [wallet] = await sql('select balance_cents from wallets where id = ?', [w.walletId]);
@@ -83,11 +83,11 @@ describe('PostgresWagerSubmissionStore: apply', () => {
   test('an inbox message already applied is a duplicate, whatever the transaction', async () => {
     const w = await createTestWallet(app);
     const inbox = { consumerName: 'contract-test', messageId: randomUUID() };
-    await store().apply(bet(w), NOW, decideBet, inbox);
+    await store().apply(bet(w), NOW, 'sqs', decideBet, inbox);
     const refused: SubmissionDecision = () => {
       throw new Error('the decision must not run for a duplicate message');
     };
-    expect(await store().apply(bet(w), NOW, refused, inbox)).toBeUndefined();
+    expect(await store().apply(bet(w), NOW, 'sqs', refused, inbox)).toBeUndefined();
   });
 });
 
@@ -99,7 +99,7 @@ describe('PostgresWagerSubmissionStore: findOriginal', () => {
   test('finds the original by external id under the same provider, even with another key', async () => {
     const w = await createTestWallet(app);
     const original = bet(w);
-    await store().apply(original, NOW, decideBet);
+    await store().apply(original, NOW, 'http', decideBet);
     const found = await store().findOriginal(bet(w, { ext: original.externalTransactionId, key: `other-${randomUUID()}` }));
     expect(found).toMatchObject({
       transactionId: original.id, status: WagerTransactionStatus.Processed, idempotencyKey: original.idempotencyKey,
@@ -146,7 +146,7 @@ describe('PostgresWagerSubmissionStore: recordFailed', () => {
   test('is undefined when the transaction already exists', async () => {
     const w = await createTestWallet(app);
     const tx = bet(w);
-    await store().apply(tx, NOW, decideBet);
+    await store().apply(tx, NOW, 'http', decideBet);
     const failed = bet(w, { key: tx.idempotencyKey });
     failed.fail(FailureCode.PermanentProcessingError, NOW);
     expect(await store().recordFailed(failed, NOW)).toBeUndefined();

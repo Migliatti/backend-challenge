@@ -5,7 +5,13 @@ import { GetQueueAttributesCommand, GetQueueUrlCommand, SQSClient } from '@aws-s
 import { APP_CONFIG } from '../../tokens';
 import type { AppConfig } from '../../config';
 
-type Status = 'up' | 'down';
+type State = 'up' | 'down';
+
+/** One dependency's readiness: its state and how long the check took, in whole milliseconds. */
+interface DependencyCheck {
+  state: State;
+  latencyMs: number;
+}
 
 /** Rejects if `work` has not settled within `ms`; the losing timer is always cleared. */
 const withTimeout = <T>(work: Promise<T>, ms: number): Promise<T> => {
@@ -31,35 +37,40 @@ export class HealthController {
 
   @Get('ready')
   async ready(@Res() res: Response) {
-    const [postgres, sqs] = await Promise.all([this.checkPostgres(), this.checkSqs()]);
-    const ok = postgres === 'up' && sqs === 'up';
+    const [postgres, sqs] = await Promise.all([
+      this.timed(() => this.pingPostgres()),
+      this.timed(() => this.pingSqs()),
+    ]);
+    const ok = postgres.state === 'up' && sqs.state === 'up';
     res
       .status(ok ? HttpStatus.OK : HttpStatus.SERVICE_UNAVAILABLE)
       .json({ status: ok ? 'ok' : 'error', checks: { postgres, sqs } });
   }
 
-  private async checkPostgres(): Promise<Status> {
+  /** Runs one dependency check and reports its state; a failed or timed-out check is `down`. Latency is always measured. */
+  private async timed(check: () => Promise<void>): Promise<DependencyCheck> {
+    const started = performance.now();
+    let state: State = 'up';
     try {
-      await withTimeout(this.orm.em.getConnection().execute('select 1'), this.config.readyTimeoutMs);
-      return 'up';
+      await check();
     } catch {
-      return 'down';
+      state = 'down';
     }
+    return { state, latencyMs: Math.round(performance.now() - started) };
+  }
+
+  private async pingPostgres(): Promise<void> {
+    await withTimeout(this.orm.em.getConnection().execute('select 1'), this.config.readyTimeoutMs);
   }
 
   /** The main queue must resolve by name and answer GetQueueAttributes, within one shared budget. */
-  private async checkSqs(): Promise<Status> {
-    try {
-      const abortSignal = AbortSignal.timeout(this.config.readyTimeoutMs);
-      const { QueueUrl } = await this.sqs.send(
-        new GetQueueUrlCommand({ QueueName: this.config.sqsQueueName }),
-        { abortSignal },
-      );
-      if (!QueueUrl) return 'down';
-      await this.sqs.send(new GetQueueAttributesCommand({ QueueUrl, AttributeNames: ['QueueArn'] }), { abortSignal });
-      return 'up';
-    } catch {
-      return 'down';
-    }
+  private async pingSqs(): Promise<void> {
+    const abortSignal = AbortSignal.timeout(this.config.readyTimeoutMs);
+    const { QueueUrl } = await this.sqs.send(
+      new GetQueueUrlCommand({ QueueName: this.config.sqsQueueName }),
+      { abortSignal },
+    );
+    if (!QueueUrl) throw new Error(`queue ${this.config.sqsQueueName} not found`);
+    await this.sqs.send(new GetQueueAttributesCommand({ QueueUrl, AttributeNames: ['QueueArn'] }), { abortSignal });
   }
 }

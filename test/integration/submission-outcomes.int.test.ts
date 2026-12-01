@@ -8,9 +8,9 @@ import {
 import { ormConfig } from '../../src/infrastructure/database/mikro-orm.config';
 import { WageringRepository } from '../../src/infrastructure/wagering/wagering.repository';
 import { WagerTransactionConsumer } from '../../src/interface/wagering/wagering.consumer';
-import { parseTransaction } from '../../src/interface/wagering/transaction-parser';
-import { submissionTelemetry } from '../../src/infrastructure/wagering/submission-telemetry';
-import type { SubmissionObserver } from '../../src/application/wagering/wager-submission';
+import { parseTransaction } from '../../src/interface/wagering/wagering.parse';
+import { setProcessLogger } from '../../src/infrastructure/observability/logger';
+import { createJsonLogger } from '../../src/infrastructure/observability/nest-logger';
 import { assertLedgerInvariant, createTestWallet, startApp, testConfig, type RunningApp, type TestWallet } from '../harness';
 
 /**
@@ -23,27 +23,18 @@ const config = { ...testConfig(), outboxPollMs: 0 };
 let app: RunningApp;
 let orm: MikroORM;
 
-/** Every telemetry call made since the last reset: what the logs are built from (messageId included). */
-interface TelemetryCall { kind: 'resolved' | 'failed'; messageId?: string; correlationId?: string }
-const telemetryCalls: TelemetryCall[] = [];
-const original: SubmissionObserver = { resolved: submissionTelemetry.resolved, failed: submissionTelemetry.failed };
+/** Every log line the process emits, parsed: what the probe reads the ids of each run from. */
+const emitted: Record<string, unknown>[] = [];
+const lineSink = { write: (line: string) => { emitted.push(JSON.parse(line) as Record<string, unknown>); } };
 
 beforeAll(async () => {
   orm = await MikroORM.init({ ...ormConfig(config.databaseUrl), connect: true });
   await orm.getMigrator().up();
   app = await startApp(config);
-  submissionTelemetry.resolved = (result, trace) => {
-    telemetryCalls.push({ kind: 'resolved', messageId: trace.messageId, correlationId: trace.correlationId });
-    original.resolved(result, trace);
-  };
-  submissionTelemetry.failed = (error, trace) => {
-    telemetryCalls.push({ kind: 'failed', messageId: trace.messageId, correlationId: trace.correlationId });
-    original.failed(error, trace);
-  };
+  // startApp installs its own process logger; this one keeps the same fields and writes into `emitted`.
+  setProcessLogger(createJsonLogger({ role: 'probe', instanceId: 'probe', level: 'info' }, lineSink));
 });
 afterAll(async () => {
-  submissionTelemetry.resolved = original.resolved;
-  submissionTelemetry.failed = original.failed;
   await app?.close();
   await orm?.close(true);
   await assertLedgerInvariant();
@@ -175,7 +166,7 @@ async function probe(
   opts: ProbeOptions = {},
 ): Promise<{ http: Observed; sqs: Observed; log: SqsLog }> {
   const seen: Partial<Record<Surface, Observed>> = {};
-  let log: SqsLog = { transportId: '', envelopeId: '', calls: [] };
+  let log: SqsLog = { transportId: '', producerId: '', lines: [] };
   for (const surface of ['http', 'sqs'] as const) {
     const w = await createTestWallet(app, { amount: opts.amount ?? '100.00' });
     const p = payload(w, '10.00', opts.walletId ?? w.walletId);
@@ -190,10 +181,12 @@ async function probe(
       } else {
         const transportId = `sqs-${randomUUID()}`;
         const envelopeId = `msg-${randomUUID()}`;
-        const from = telemetryCalls.length;
-        const sqs = await viaSqs(opts.sqsBody?.(p) ?? envelope(p, envelopeId), transportId);
+        const from = emitted.length;
+        const body = opts.sqsBody?.(p) ?? envelope(p, envelopeId);
+        const sqs = await viaSqs(body, transportId);
         seen.sqs = { failureCode: null, sqs, persisted: await persistedStatus(p.key) };
-        log = { transportId, envelopeId, calls: telemetryCalls.slice(from) };
+        const producerId = (JSON.parse(body) as { messageId?: string }).messageId ?? transportId;
+        log = { transportId, producerId, lines: emitted.slice(from) };
       }
     } finally {
       await undo();
@@ -202,8 +195,11 @@ async function probe(
   return { http: seen.http!, sqs: seen.sqs!, log };
 }
 
-/** The SQS run of one class: the ids it was delivered and enveloped under, and the telemetry it produced. */
-interface SqsLog { transportId: string; envelopeId: string; calls: TelemetryCall[] }
+/** The SQS run of one class: the SQS message id and the producer's envelope id, and the log lines it wrote. */
+interface SqsLog { transportId: string; producerId: string; lines: Record<string, unknown>[] }
+
+/** Messages the consumer and the submission path log for one unit of work (a queue message). */
+const UNIT_MESSAGES = new Set(['wager.processed', 'wager.duplicate', 'wager.failed', 'sqs.retry', 'sqs.dlq']);
 
 const noop = async () => async () => undefined;
 
@@ -259,15 +255,15 @@ describe('submission outcomes per error class (HTTP status and SQS disposition)'
     if (process.env.PROBE_PRINT) console.log(JSON.stringify(observed, null, 2));
     expect(observed).toEqual(EXPECTED);
 
-    // The SQS path logs a failure under the queue's message id (joins sqs.retry / sqs.dlq) and a success under
-    // the envelope id (joins the wager.processed line of base).
-    expect(logs.transient!.calls.some((c) => c.kind === 'failed')).toBe(true);
+    // The queue path's unit of work (spec 6, runWithLogContext): every line it writes carries the SQS message id as
+    // messageId and the producer's envelope id as correlationId. HTTP lines are not checked here.
+    expect(logs.transient!.lines.some((l) => l.msg === 'wager.failed')).toBe(true);
     for (const [name, log] of Object.entries(logs)) {
-      for (const call of log.calls) {
-        const want = call.kind === 'failed' ? log.transportId : log.envelopeId;
-        expect({ name, kind: call.kind, messageId: call.messageId }).toEqual({ name, kind: call.kind, messageId: want });
-        // Base logged an SQS failure with the MessageId only, no correlationId.
-        if (call.kind === 'failed') expect({ name, correlationId: call.correlationId }).toEqual({ name, correlationId: undefined });
+      const unit = log.lines.filter((l) => UNIT_MESSAGES.has(String(l.msg)));
+      expect(unit.length).toBeGreaterThan(0);
+      for (const line of unit) {
+        expect({ name, msg: line.msg, messageId: line.messageId, correlationId: line.correlationId })
+          .toEqual({ name, msg: line.msg, messageId: log.transportId, correlationId: log.producerId });
       }
     }
   });

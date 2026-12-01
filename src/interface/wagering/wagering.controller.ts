@@ -1,16 +1,15 @@
 import { ProviderAuthGuard } from '../auth/provider-auth.guard';
 import { Body, Controller, Headers, HttpException, Post, Res, UseGuards } from '@nestjs/common';
 import type { Response } from 'express';
-import { WagerTransaction, WagerTransactionStatus } from '../../domain/wallet/wager-transaction';
+import type { WagerTransaction } from '../../domain/wallet/wager-transaction';
+import { WagerTransactionStatus } from '../../domain/wallet/wager-transaction';
 import { HTTP_STATUS_BY_OUTCOME, OutcomeClass, WageringError } from '../../domain/wagering/failure-code';
 import type { SubmissionResult } from '../../application/wagering/wager-submission';
+import { setLogContext } from '../../infrastructure/observability/correlation';
 import { WageringRepository } from '../../infrastructure/wagering/wagering.repository';
 import { classifyInfraError } from '../../infrastructure/wagering/infra-error';
-import { submissionTelemetry } from '../../infrastructure/wagering/submission-telemetry';
-import { parseTransaction } from './transaction-parser';
-
-/** Re-exported so existing importers keep working; the consumer imports from transaction-parser directly. */
-export { parseTransaction };
+import { recordError } from '../../infrastructure/wagering/wagering.outcome';
+import { parseTransaction } from './wagering.parse';
 
 /** Single status map for transaction results; errors use httpStatusForFailure. */
 export const HTTP_STATUS_BY_TX_STATUS: Readonly<Record<WagerTransactionStatus, number>> = Object.freeze({
@@ -24,6 +23,11 @@ export const HTTP_STATUS_BY_TX_STATUS: Readonly<Record<WagerTransactionStatus, n
 /** Advisory delay sent with every transient 503 (ticket #24). */
 export const RETRY_AFTER_SECONDS = 1;
 
+/**
+ * HTTP adapter of Wager Submission: parses the request, calls the use case, maps the result or the error to a
+ * status. Metrics and the log of a submission come from the use case's observer; only a request that fails to
+ * parse (which never reaches the use case) is recorded here.
+ */
 @UseGuards(ProviderAuthGuard)
 @Controller('wagering/transactions')
 export class WageringController {
@@ -35,16 +39,19 @@ export class WageringController {
     @Body() body: unknown,
     @Res({ passthrough: true }) res: Response,
   ) {
-    const startedAt = performance.now();
+    const started = performance.now();
     let tx: WagerTransaction;
     try {
       tx = parseTransaction(key, body);
     } catch (err) {
-      submissionTelemetry.failed(err, { correlationId: key });
+      recordError(err, { channel: 'http' });
       throw httpFailure(err, res);
     }
+    setLogContext({ walletId: tx.walletId, providerId: tx.providerId });
     try {
-      const result = await this.repo.submitTransaction(tx, new Date(), undefined, { startedAt });
+      const result = await this.repo.submitTransaction(tx, new Date(), undefined, { startedAt: started });
+      // The transaction id is the stored one: an idempotent replay returns the original, not tx.id.
+      setLogContext({ transactionId: result.transactionId });
       res.status(HTTP_STATUS_BY_TX_STATUS[result.status]);
       return view(result);
     } catch (err) {

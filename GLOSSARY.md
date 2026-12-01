@@ -1,64 +1,118 @@
-# Glossário
+# Processador distribuído de wagering
 
-Vocabulário do wagering processor, tal como aparece no código. Os nomes de identificadores ficam como no código; as definições estão em português, como no restante da documentação. Ver `docs/agents/domain.md` para o uso deste arquivo.
+Serviço financeiro que recebe apostas de Providers, aplica o efeito sobre o saldo de cada Wallet e mantém o ledger que comprova esse saldo. Este glossário define só a linguagem do domínio; decisões de implementação estão em `docs/adr/`.
 
-## Ledger Write
+## Atores e contas
 
-Módulo de infraestrutura que é o **único** caminho de escrita que aplica uma Wager Transaction a uma wallet. Código: `src/infrastructure/wagering/ledger-write.ts`, classe `LedgerWrite`.
+**Provider**:
+Operador de jogos que envia Wager Transactions em nome de seus Players. Cada Provider tem o próprio espaço de identificadores (chave de idempotência e id externo).
+_Evitar_: operador, cliente, parceiro
 
-O escritor passa uma **decisão** (callback) que altera os objetos de domínio em memória e devolve um **desfecho**: lançamento de saldo (`entry`) e, quando a transação fica `PENDING_REFERENCE`, o próximo instante de consulta (`retryAt`). O módulo faz o resto, numa única transação SQL:
+**Player**:
+Jogador que faz as apostas. Dono de exatamente uma Wallet por moeda.
+_Evitar_: usuário, cliente, conta
 
-1. `lock_timeout` e o lock de linha da wallet (`for update`);
-2. para resolução de pendentes, a releitura da linha e a **guarda** opcional (a cerca de lease);
-3. para submissões, o insert no inbox (idempotência de fila);
-4. a referência de REFUND, ROLLBACK ou WIN, carregada sob o lock;
-5. a decisão, que aplica a regra de domínio;
-6. a gravação da transação, do lançamento no ledger e da wallet com checagem de versão;
-7. os eventos do outbox, montados a partir do estado final.
+**Wallet**:
+Carteira de um Player em uma moeda. Guarda o Saldo e é a unidade de concorrência: todas as Wager Transactions de uma Wallet são aplicadas em série.
+_Evitar_: conta, saldo (quando se quer dizer a carteira inteira)
 
-Quem chama nunca lê nem altera `version`. Escritores: `PostgresWagerSubmissionStore` (submissões de HTTP e da fila, pela porta `WagerSubmissionStore`) e `PendingReferenceRepository` (resolução de `PENDING_REFERENCE`). Também pertence ao módulo o registro `FAILED` (`recordFailed`, em transação própria, sem lançamento). Fora do módulo ficam a claim e o lease do reprocessador (entram como guarda) e o `WalletRepository`, que apenas compartilha o construtor de eventos do outbox.
+**Saldo**:
+Valor disponível na Wallet naquele momento. Nunca fica negativo.
+_Evitar_: balance (em texto de domínio), total
 
-Não confundir com o **ledger** (`wallet_ledger_entries`), a tabela de lançamentos append-only que o módulo grava.
+## Valores e registros
 
-## Wager Submission
+**Money**:
+Quantia em uma moeda ISO-4217, com exatamente duas casas decimais. Não existe valor monetário sem moeda.
+_Evitar_: valor (quando a moeda importa), amount sem moeda
 
-Caso de uso da camada de aplicação que aplica uma Wager Transaction recebida (por HTTP ou pela fila) **uma única vez** por Idempotency-Key do provider, e responde qualquer repetição com o resultado original. Código: `src/application/wagering/wager-submission.ts`, classe `WagerSubmission`, método `submitTransaction`.
+**Ledger**:
+Sequência de lançamentos de todas as Wallets. Cada alteração de saldo tem um lançamento correspondente e nenhum lançamento é alterado ou apagado.
+_Evitar_: extrato, histórico
 
-É o caso de uso que decide a replay (duplicata, `idempotentReplay: true`), o 503 de original ainda em voo, o conflito de payload (409), a regra de domínio (aplicada ou `REJECTED`) e o registro `FAILED` de um erro permanente. Erro transitório é relançado como foi levantado (os adaptadores o traduzem em 503 ou em retry), sem nada persistido; erro permanente que nem o registro `FAILED` consegue gravar também é relançado como foi levantado, sem registro, e a mensagem pode ser reenviada. Erros de domínio saem como `WageringError`. O caso de uso também registra as métricas e os logs de desfecho, pela porta `SubmissionObserver`.
+**Lançamento** (Ledger Entry):
+Registro de uma única alteração de saldo de uma Wallet, causada por uma Wager Transaction: direção (débito ou crédito), valor e saldo antes e depois.
+_Evitar_: movimentação, registro
 
-Persistência pela porta `WagerSubmissionStore`: o adaptador Postgres (`PostgresWagerSubmissionStore`, em `src/infrastructure/wagering/wager-submission.store.ts`) delega as escritas ao Ledger Write e faz a consulta da original; os testes unitários usam um fake em memória. Os adaptadores HTTP e SQS só traduzem o resultado ou o erro (`WageringError`) em status HTTP ou disposição da fila.
+**Abertura** (Opening):
+Crédito interno que cria uma Wallet com saldo inicial positivo. É uma Wager Transaction de tipo interno, não submetível por Providers.
+_Evitar_: depósito, saldo inicial (como operação)
 
-## Wager Transaction
+**Reconciliação**:
+Conferência entre o Saldo de uma Wallet e o saldo recalculado a partir do Ledger. Divergência é um incidente, não algo a corrigir automaticamente.
+_Evitar_: correção de saldo
 
-Uma operação de aposta enviada por um provider, identificada por `(provider_id, external_transaction_id)` e por `idempotency_key` (único por provider). Tipos (`kind`):
+## Operações de aposta
 
-- `BET` debita; `WIN` credita; `LOSS` registra o resultado sem mover saldo;
-- `REFUND` e `ROLLBACK` são reversões (ver **Reversal**);
-- `OPENING` é interna (provider `internal`), uma por wallet, gerada na abertura com saldo positivo, e não pode ser submetida.
+**Wager Transaction**:
+Uma operação enviada por um Provider sobre uma Wallet, ligada a uma Rodada. Tem um tipo (Kind) e um Estado.
+_Evitar_: aposta (quando se quer dizer qualquer tipo), transação (sem qualificar)
 
-Estados (`status`): `PENDING` (ainda não aplicada), `PENDING_REFERENCE`, `PROCESSED`, `REJECTED` e `FAILED`. Estados terminais não mudam. Código: `src/domain/wallet/wager-transaction.ts`.
+**Rodada** (Round):
+Partida de um jogo à qual as operações de um Player se agrupam. Toda operação pertence a uma Rodada, e uma Referência só vale dentro da mesma Rodada.
+_Evitar_: jogo, partida
 
-## Reversal
+**Aposta** (BET):
+Débito que coloca dinheiro em jogo. Rejeitada se o Saldo não cobrir o valor.
 
-Wager Transaction de tipo `REFUND` ou `ROLLBACK`, que desfaz o efeito de uma transação de referência já `PROCESSED`. `REFUND` referencia uma `BET`; `ROLLBACK` referencia `BET`, `WIN` ou `REFUND` (`REVERSIBLE` em `src/domain/wagering/apply-transaction.ts`).
+**Ganho** (WIN):
+Crédito de prêmio. Pode referenciar a Aposta da mesma Rodada.
 
-Regras, todas verificadas antes de qualquer escrita:
+**Perda** (LOSS):
+Registro de que a Rodada terminou sem prêmio. Não move saldo e não gera Lançamento.
 
-- a referência tem o mesmo provider, player, wallet, round e moeda (senão `REFERENCE_MISMATCH`), e está `PROCESSED` de um tipo permitido (senão `REFERENCE_KIND_INVALID`);
-- o valor é exatamente o da referência: não há reversão parcial (`AMOUNT_MISMATCH`);
-- cada referência é revertida no máximo uma vez, de qualquer tipo (`REFERENCE_ALREADY_REVERSED`). No banco, o índice único parcial `wager_transactions_reversal_once_uq` sobre `reference_transaction_id` (com `status = 'PROCESSED'` e `kind in ('REFUND', 'ROLLBACK')`) é a garantia final;
-- um REFUND ou ROLLBACK sem referência é inválido (`400`, e barrado pelo `CHECK wager_transactions_reversal_has_reference`).
+**Reembolso** (REFUND):
+Reversão de uma Aposta: devolve o valor integral ao Saldo.
 
-O efeito é um único lançamento que inverte o da referência: crédito se a referência debitou, débito se ela creditou.
+**Rollback**:
+Reversão de uma Aposta, Ganho ou Reembolso. Desfaz o efeito da Referência sobre o Saldo.
+_Evitar_: estorno (sinônimo para não usar aqui)
 
-## PENDING_REFERENCE
+**Reversão** (Reversal):
+Termo geral para Reembolso e Rollback: operação que desfaz o efeito de outra Wager Transaction. Só vale para uma Referência do mesmo Provider, Player, Wallet, Rodada e moeda, e devolve o valor integral dela: não há reversão parcial.
 
-Estado de uma Wager Transaction (REFUND, ROLLBACK, ou WIN com referência) cuja referência ainda não chegou. A submissão responde `202`. O worker `pending-worker` reconsulta a referência com backoff exponencial, guardado em `reference_attempts` e `next_reference_attempt_at`, e expira a transação após `PENDING_REFERENCE_MAX_ATTEMPTS` consultas ou o TTL contado desde `pending_reference_since`, o que vier primeiro. Expirada, vira `REJECTED` com `REFERENCE_NOT_FOUND`.
+**Referência** (Reference):
+Wager Transaction anterior, identificada pelo id do Provider, que uma Reversão ou um Ganho aponta. Uma Referência pode ser revertida no máximo uma vez.
+_Evitar_: origem, pai
 
-A chegada da referência não acorda a transação pendente: quem a resolve é o worker, na primeira varredura em que ela estiver devida. A resolução roda sob o lock da wallet, e só age quem ainda detém o último lease (`pending_reference_lease_token`). Ver `ARCHITECTURE.md`, seção PENDING_REFERENCE.
+**Replay**:
+Reenvio de uma operação já recebida com a mesma chave de idempotência e o mesmo conteúdo. Devolve o resultado original, inclusive o saldo observado naquele momento.
+_Evitar_: duplicata (que sugere uma segunda operação)
 
-## Outbox
+**Chave de idempotência** (Idempotency-Key):
+Identificador que o Provider escolhe para uma operação. Repetir a chave com o mesmo conteúdo é um Replay; com conteúdo diferente é um Conflito de idempotência.
 
-Tabela `outbox_messages`, com os eventos de integração gravados **na mesma transação** da mudança financeira que os produziu (por Ledger Write). Eventos: `WagerTransactionProcessed`, `WalletBalanceChanged` (quando há lançamento que move saldo), `WagerTransactionRejected`, `WagerTransactionPendingReference`. Transações `FAILED` não geram evento.
+**Conflito de idempotência**:
+Mesma chave de idempotência usada com conteúdo diferente. O Provider não deve reenviar a operação.
 
-O `OutboxPublisher` reivindica lotes com `FOR UPDATE SKIP LOCKED` e um lease, publica no SQS FIFO e marca como publicado. A entrega é at-least-once: o consumidor deduplica pelo `eventId`, que é o `id` da linha. Código: `src/infrastructure/outbox/outbox.publisher.ts`.
+**Código de falha** (Failure Code):
+Identificador estável e legível por máquina do motivo de uma rejeição ou erro. Permite ao Provider decidir se reenvia, corrige o conteúdo ou desiste.
+_Evitar_: mensagem de erro, motivo
+
+## Estados
+
+**Pendente**:
+Operação aceita e ainda não aplicada.
+
+**Pendente de referência** (PENDING_REFERENCE):
+Reversão ou Ganho cuja Referência ainda não chegou. Espera e é reavaliada até a Referência aparecer ou o prazo acabar.
+_Evitar_: fila, aguardando (sem termo fixo)
+
+**Processada** (PROCESSED):
+Operação aplicada ao Saldo. Estado final.
+
+**Rejeitada** (REJECTED):
+Operação recusada por regra de negócio. Estado final e auditável; não altera o Saldo.
+
+**Falha** (FAILED):
+Operação que não pôde ser aplicada por erro permanente de infraestrutura. Estado final e auditável; não altera o Saldo.
+_Evitar_: erro (para o estado persistido)
+
+## Mensageria
+
+**Evento de integração** (Integration Event):
+Fato publicado para outros sistemas depois que uma alteração financeira é confirmada. Carrega um id próprio, para que o consumidor deduplique.
+_Evitar_: mensagem (quando se fala do fato de negócio)
+
+**Entrega at-least-once**:
+Garantia de que cada operação recebida ou evento publicado chega pelo menos uma vez. Consumidores devem tolerar repetições.

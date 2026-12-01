@@ -8,7 +8,8 @@ import { submissionTelemetry } from '../../src/infrastructure/wagering/submissio
 import {
   WagerSubmission, type SubmissionResult, type WagerSubmissionStore,
 } from '../../src/application/wagering/wager-submission';
-import { HTTP_STATUS_BY_TX_STATUS, parseTransaction } from '../../src/interface/wagering/wagering.controller';
+import { HTTP_STATUS_BY_TX_STATUS } from '../../src/interface/wagering/wagering.controller';
+import { parseTransaction } from '../../src/interface/wagering/wagering.parse';
 import { FailureCode, WageringError } from '../../src/domain/wagering/failure-code';
 import { WagerTransactionStatus } from '../../src/domain/wallet/wager-transaction';
 import { createTestWallet, startApp, testConfig, type RunningApp, type TestWallet, assertLedgerInvariant } from '../harness';

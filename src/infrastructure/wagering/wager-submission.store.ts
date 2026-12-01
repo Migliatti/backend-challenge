@@ -3,7 +3,7 @@ import type { Money } from '../../domain/money/money';
 import type { WagerTransaction } from '../../domain/wallet/wager-transaction';
 import { WageringError } from '../../domain/wagering/failure-code';
 import type {
-  InboxReceipt, StoredSubmission, SubmissionDecision, WagerSubmissionStore,
+  InboxReceipt, StoredSubmission, SubmissionChannel, SubmissionDecision, WagerSubmissionStore,
 } from '../../application/wagering/wager-submission';
 import { fromCents } from '../database/money-mapper';
 import { classifyInfraError } from './infra-error';
@@ -22,9 +22,9 @@ export class PostgresWagerSubmissionStore implements WagerSubmissionStore {
   }
 
   async apply(
-    tx: WagerTransaction, now: Date, decide: SubmissionDecision, inbox?: InboxReceipt,
+    tx: WagerTransaction, now: Date, channel: SubmissionChannel, decide: SubmissionDecision, inbox?: InboxReceipt,
   ): Promise<{ balance?: Money } | undefined> {
-    const written = await this.ledger.submit(tx, now, decide, inbox);
+    const written = await this.ledger.submit(tx, now, channel, decide, inbox);
     return written ? { balance: written.balance } : undefined;
   }
 

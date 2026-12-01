@@ -32,6 +32,8 @@ export interface RoleProcess {
   readonly url: string;
   /** Sends `signal`, waits for the process to exit, and returns how it exited. */
   stop(signal?: StopSignal, timeoutMs?: number): Promise<ProcessExit>;
+  /** Everything the process wrote to stdout (its JSON log lines). Resolves once the process has exited. */
+  stdout(): Promise<string>;
   /** Everything the process wrote to stderr. Resolves once the process has exited. */
   stderr(): Promise<string>;
 }
@@ -99,10 +101,11 @@ export async function spawnRole(role: Role, config: AppConfig, extraEnv: Record<
       PORT: String(port),
       OPS_PORT: String(opsPort),
     },
-    stdout: 'ignore',
+    stdout: 'pipe',
     stderr: 'pipe',
   });
-  // Reading stderr from the start keeps a chatty process from blocking on a full pipe.
+  // Reading both streams from the start keeps a chatty process from blocking on a full pipe.
+  const stdoutText = new Response(proc.stdout).text();
   const stderrText = new Response(proc.stderr).text();
   const url = `http://127.0.0.1:${role === 'api' ? port : opsPort}`;
 
@@ -123,6 +126,7 @@ export async function spawnRole(role: Role, config: AppConfig, extraEnv: Record<
       }
       return { exitCode: proc.exitCode, signalCode: proc.signalCode === null ? null : String(proc.signalCode) };
     },
+    stdout: () => stdoutText,
     stderr: () => stderrText,
   };
 

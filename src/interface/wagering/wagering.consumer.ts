@@ -5,13 +5,18 @@ import {
 import { FailureCode, OutcomeClass, WageringError } from '../../domain/wagering/failure-code';
 import type { WagerTransaction } from '../../domain/wallet/wager-transaction';
 import type { InboxReceipt } from '../../application/wagering/wager-submission';
-import { parseTransaction } from './transaction-parser';
+import { parseTransaction } from './wagering.parse';
 import { log } from '../../infrastructure/observability/logger';
 import { metrics } from '../../infrastructure/observability/metrics';
+import { correlationIdFrom, runWithLogContext, setLogContext } from '../../infrastructure/observability/correlation';
+import { levelFor, type ErrorClass } from '../../infrastructure/observability/error-class';
 import type { WageringRepository } from '../../infrastructure/wagering/wagering.repository';
-import { submissionTelemetry } from '../../infrastructure/wagering/submission-telemetry';
+import { failureCodeOf, recordError } from '../../infrastructure/wagering/wagering.outcome';
 
 export const CONSUMER_NAME = 'wager-transactions';
+
+/** Why a queue message is retried or moved to the DLQ: its body is not JSON, or the failure code of the error. */
+export type DeliveryReason = 'MALFORMED_JSON' | FailureCode;
 
 export interface ConsumerOptions {
   queueName: string;
@@ -46,7 +51,8 @@ export function dispositionFor(err: unknown): Disposition {
  * Consumes `WagerTransactionRequested` messages through the same use case as
  * HTTP (`parseTransaction` + `WageringRepository.submitTransaction`). The inbox row is
  * written inside that SQL transaction; the message is deleted only after commit.
- * The adapter maps the outcome to a queue disposition; the use case records the submission's outcome.
+ * The adapter maps the outcome to a queue disposition; the submission's metrics and log come from the
+ * use case's observer, and a message that fails to parse is recorded here.
  */
 export class WagerTransactionConsumer {
   private readonly waitTimeSeconds: number;
@@ -91,23 +97,6 @@ export class WagerTransactionConsumer {
     return this.urls;
   }
 
-  /** Parses and submits one message; returns the disposition its outcome calls for. */
-  private async submit(m: Message): Promise<Disposition> {
-    let parsed: { tx: WagerTransaction; inbox: InboxReceipt };
-    try {
-      parsed = parseMessage(m.Body);
-    } catch (err) {
-      submissionTelemetry.failed(err, { messageId: m.MessageId });
-      return dispositionFor(err);
-    }
-    try {
-      await this.repo.submitTransaction(parsed.tx, new Date(), parsed.inbox, { transportMessageId: m.MessageId });
-      return 'ack';
-    } catch (err) {
-      return dispositionFor(err);
-    }
-  }
-
   private async cycle(): Promise<void> {
     if (this.stopped) return;
     const { queue, dlq } = await this.queueUrls();
@@ -125,19 +114,47 @@ export class WagerTransactionConsumer {
         }));
         continue;
       }
-      await this.handle(m, queue, dlq);
+      // Each queue message is its own unit of work: its lines carry its correlation id and SQS message id.
+      await runWithLogContext(
+        { correlationId: correlationOf(m), messageId: m.MessageId },
+        () => this.handle(m, queue, dlq),
+      );
+    }
+  }
+
+  /** Parses and submits one message. Resolves to the error it ended with, or to undefined when it resolved. */
+  private async submit(m: Message): Promise<{ error: unknown } | undefined> {
+    let parsed: { tx: WagerTransaction; inbox: InboxReceipt };
+    try {
+      parsed = parseMessage(m.Body);
+      setLogContext({ walletId: parsed.tx.walletId, providerId: parsed.tx.providerId });
+    } catch (error) {
+      // Never reaches the use case, so nothing else records it.
+      recordError(error, { channel: 'sqs' });
+      return { error };
+    }
+    try {
+      await this.repo.submitTransaction(parsed.tx, new Date(), parsed.inbox);
+      return undefined;
+    } catch (error) {
+      return { error }; // recorded by the use case's observer
     }
   }
 
   private async handle(m: Message, queue: string, dlq: string): Promise<void> {
-    let disposition = await this.submit(m);
+    const failed = await this.submit(m);
+    let disposition: Disposition = failed ? dispositionFor(failed.error) : 'ack';
+    const reason: DeliveryReason | 'NONE' = failed ? reasonOf(failed.error) : 'NONE';
 
     const attempt = Number(m.Attributes?.ApproximateReceiveCount ?? 1);
     if (disposition === 'retry' && attempt >= this.maxAttempts) disposition = 'dlq';
 
+    if (disposition === 'retry') metrics.consumerRetries.inc({ reason });
+    if (disposition === 'dlq') metrics.dlqMessages.inc({ reason });
+    // A message moved to the DLQ is a permanent failure (error); one returned for another attempt is transient (warn).
     if (disposition !== 'ack') {
-      metrics.inc(disposition === 'retry' ? 'sqs_retries_total' : 'sqs_dlq_total');
-      log('warn', `sqs.${disposition}`, { messageId: m.MessageId, disposition, attempt });
+      const errorClass: ErrorClass = disposition === 'dlq' ? 'permanent' : 'transient';
+      log(levelFor(errorClass), `sqs.${disposition}`, { disposition, attempt, failureCode: reason, errorClass });
     }
     if (disposition === 'retry') {
       const delay = Math.min(this.backoffBaseMs * 2 ** (attempt - 1), 900_000);
@@ -156,6 +173,11 @@ export class WagerTransactionConsumer {
   }
 }
 
+/** Why a failed message is retried or DLQ'd: its body is not JSON, or the failure code of the error. */
+function reasonOf(err: unknown): DeliveryReason {
+  return err instanceof SyntaxError ? 'MALFORMED_JSON' : failureCodeOf(err);
+}
+
 /** The transaction and inbox key of a message; throws for an envelope or payload that is not valid. */
 function parseMessage(body: string | undefined): { tx: WagerTransaction; inbox: InboxReceipt } {
   const envelope = parseEnvelope(body);
@@ -169,6 +191,20 @@ interface Envelope {
   type: 'WagerTransactionRequested';
   occurredAt: string;
   data?: Record<string, unknown>;
+}
+
+/**
+ * Correlation id of a queue message: the producer's envelope messageId when the body is readable, else
+ * the SQS message id. An id that is not safe to log is replaced, as for X-Correlation-Id.
+ */
+export function correlationOf(m: Pick<Message, 'Body' | 'MessageId'>): string {
+  let producerId: unknown;
+  try {
+    producerId = (JSON.parse(m.Body ?? '') as { messageId?: unknown }).messageId;
+  } catch {
+    producerId = undefined; // unreadable: parseEnvelope reports it below
+  }
+  return correlationIdFrom(typeof producerId === 'string' ? producerId : m.MessageId);
 }
 
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/;

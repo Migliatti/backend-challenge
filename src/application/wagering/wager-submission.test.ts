@@ -5,8 +5,8 @@ import { WagerTransaction, WagerTransactionKind, WagerTransactionStatus } from '
 import { FailureCode, WageringError } from '../../domain/wagering/failure-code';
 import { DEFAULT_PENDING_REFERENCE_POLICY } from '../../domain/wagering/pending-reference';
 import {
-  WagerSubmission, type InboxReceipt, type StoredSubmission, type SubmissionDecision, type SubmissionObserver,
-  type SubmissionResult, type SubmissionTrace, type WagerSubmissionStore,
+  WagerSubmission, type InboxReceipt, type StoredSubmission, type SubmissionChannel, type SubmissionDecision,
+  type SubmissionObserver, type SubmissionResult, type WagerSubmissionStore,
 } from './wager-submission';
 
 const now = new Date('2026-12-01T12:00:00Z');
@@ -31,7 +31,7 @@ class FakeStore implements WagerSubmissionStore {
   /** Set to make `findOriginal` see nothing, as when the original vanished. */
   hideOriginals = false;
 
-  async apply(tx: WagerTransaction, _at: Date, decide: SubmissionDecision, inbox?: InboxReceipt) {
+  async apply(tx: WagerTransaction, _at: Date, _channel: SubmissionChannel, decide: SubmissionDecision, inbox?: InboxReceipt) {
     if (this.applyError !== undefined) throw this.applyError;
     if (inbox && this.seenInbox.has(inbox.messageId)) return undefined;
     if (this.keyOf(tx)) return undefined;
@@ -83,14 +83,14 @@ const discloses = (tx: WagerTransaction) => tx.failureCode !== FailureCode.Walle
 
 class RecordingObserver implements SubmissionObserver {
   readonly resolvedCalls: SubmissionResult[] = [];
-  readonly resolvedTraces: (SubmissionTrace & { durationMs: number })[] = [];
+  readonly resolvedTraces: { channel: SubmissionChannel; startedAt: number }[] = [];
   readonly failedCalls: unknown[] = [];
-  readonly failedTraces: SubmissionTrace[] = [];
-  resolved(result: SubmissionResult, trace: SubmissionTrace & { walletId: string; providerId: string; durationMs: number }) {
+  readonly failedTraces: { channel: SubmissionChannel }[] = [];
+  resolved(result: SubmissionResult, _tx: WagerTransaction, trace: { channel: SubmissionChannel; startedAt: number }) {
     this.resolvedCalls.push(result);
     this.resolvedTraces.push(trace);
   }
-  failed(error: unknown, trace: SubmissionTrace) {
+  failed(error: unknown, trace: { channel: SubmissionChannel }) {
     this.failedCalls.push(error);
     this.failedTraces.push(trace);
   }
@@ -225,8 +225,7 @@ describe('WagerSubmission: infrastructure errors', () => {
     expect(await thrownBy(() => submission.submitTransaction(tx, now))).toBe(fault);
     expect(store.rows.size).toBe(0);
     expect(observer.failedCalls).toEqual([fault]);
-    // HTTP has no transport id, so the failure is reported under the Idempotency-Key.
-    expect(observer.failedTraces).toEqual([{ correlationId: tx.idempotencyKey }]);
+    expect(observer.failedTraces).toEqual([{ channel: 'http' }]);
   });
 
   test('a permanent error is recorded as FAILED and answered as a result', async () => {
@@ -270,25 +269,26 @@ describe('WagerSubmission: infrastructure errors', () => {
     expect(await thrownBy(() => submission.submitTransaction(bet({ key: 'k-syntax' }), now))).toBe(malformed);
   });
 
-  test('failures are reported under the transport message id, successes under the envelope id', async () => {
+  test('an HTTP submission is reported on the http channel, a queue message on the sqs channel', async () => {
     const { store, observer, submission } = fixture();
     store.applyError = new TransientFault('lost connection');
-    await thrownBy(() => submission.submitTransaction(
-      bet(), now, { consumerName: 'wager-transactions', messageId: 'envelope-1' }, { transportMessageId: 'sqs-1' },
-    ));
-    expect(observer.failedTraces.map((t) => t.messageId)).toEqual(['sqs-1']);
-    expect(observer.failedTraces[0]!.correlationId).toBeUndefined();
+    await thrownBy(() => submission.submitTransaction(bet(), now));
     store.applyError = undefined;
+    await submission.submitTransaction(bet({ key: 'k-http-ok' }), now);
     await submission.submitTransaction(
-      bet(), now, { consumerName: 'wager-transactions', messageId: 'envelope-2' }, { transportMessageId: 'sqs-2' },
+      bet({ key: 'k-sqs-ok' }), now, { consumerName: 'wager-transactions', messageId: 'envelope-2' },
     );
-    expect(observer.resolvedTraces.map((t) => t.messageId)).toEqual(['envelope-2']);
+    expect(observer.failedTraces).toEqual([{ channel: 'http' }]);
+    expect(observer.resolvedTraces.map((t) => t.channel)).toEqual(['http', 'sqs']);
   });
 
-  test('the duration counts from the caller start when one is given', async () => {
+  test('the duration clock is the caller start when one is given, else the call', async () => {
     const { observer, submission } = fixture();
-    await submission.submitTransaction(bet(), now, undefined, { startedAt: performance.now() - 500 });
-    expect(observer.resolvedTraces[0]!.durationMs).toBeGreaterThanOrEqual(500);
+    await submission.submitTransaction(bet({ key: 'k-clock-1' }), now, undefined, { startedAt: 123 });
+    expect(observer.resolvedTraces[0]!.startedAt).toBe(123);
+    const before = performance.now();
+    await submission.submitTransaction(bet({ key: 'k-clock-2' }), now);
+    expect(observer.resolvedTraces[1]!.startedAt).toBeGreaterThanOrEqual(before);
   });
 
   test('a permanent error on a missing wallet cannot be recorded and resolves as a vanished duplicate', async () => {
