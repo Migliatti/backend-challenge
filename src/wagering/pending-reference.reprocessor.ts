@@ -10,6 +10,7 @@ import { FailureCode } from '../domain/wagering/failure-code';
 import { nextPendingReferenceAttempt } from '../domain/wagering/pending-reference';
 import { eventsForTransaction } from '../domain/events/integration-event';
 import { enqueueOutbox } from '../outbox/outbox.publisher';
+import { metrics } from '../observability/metrics';
 
 type Run = (q: string, p: unknown[]) => Promise<Record<string, any>[]>;
 
@@ -84,6 +85,7 @@ export class PendingReferenceReprocessor {
       if (!reversal.reference) {
         const attempts = Number(r.pending_attempts) + 1;
         const d = nextPendingReferenceAttempt({ attempts, createdAt: tx.createdAt, now });
+        metrics.inc('pending_reference_retries_total');
         if ('retryAt' in d) {
           await run('update wager_transactions set pending_attempts = ?, next_attempt_at = ? where id = ?',
             [attempts, d.retryAt, id]);
