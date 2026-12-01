@@ -16,7 +16,13 @@ export interface SubmissionResult {
   idempotentReplay: boolean;
 }
 
-const toCents = (m: Money): string => m.toString().replace('.', '');
+/** Inbox key for submissions arriving from a queue consumer. */
+export interface InboxReceipt {
+  consumerName: string;
+  messageId: string;
+}
+
+const toCents =(m: Money): string => m.toString().replace('.', '');
 const fromCents = (cents: string | number | bigint, currency: string): Money => {
   const c = BigInt(cents);
   return Money.from(`${c / 100n}.${(c % 100n).toString().padStart(2, '0')}`, currency);
@@ -32,11 +38,20 @@ const fromCents = (cents: string | number | bigint, currency: string): Money => 
 export class WageringRepository {
   constructor(private readonly orm: MikroORM) {}
 
-  async submitBet(tx: WagerTransaction, now: Date): Promise<SubmissionResult> {
+  async submitBet(tx: WagerTransaction, now: Date, inbox?: InboxReceipt): Promise<SubmissionResult> {
     const fresh = await this.orm.em.fork().transactional(async (em) => {
       const run = (q: string, p: unknown[]) => exec(em, q, p);
       const [w] = await run('select * from wallets where id = ? for update', [tx.walletId]);
       if (!w) throw new WageringError(FailureCode.WalletNotFound, 'Wallet not found');
+      if (inbox) {
+        // Same SQL transaction as the effects below: a redelivered message finds its row and replays.
+        const fresh = await run(
+          `insert into inbox_messages (consumer_name, message_id, payload_hash, received_at, processed_at)
+           values (?, ?, ?, ?, ?) on conflict do nothing returning message_id`,
+          [inbox.consumerName, inbox.messageId, tx.payloadHash, now, now],
+        );
+        if (fresh.length === 0) return undefined;
+      }
       const currency = String(w.currency).trim();
       const wallet = Wallet.rehydrate({
         id: w.id, playerId: w.player_id, currency, balance: fromCents(w.balance_cents, currency),

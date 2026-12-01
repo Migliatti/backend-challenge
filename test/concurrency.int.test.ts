@@ -41,7 +41,7 @@ beforeAll(async () => {
     const port = await freePort();
     procs.push(
       Bun.spawn(['bun', 'run', 'src/main.ts'], {
-        env: { ...process.env, PORT: String(port), DATABASE_URL: cfg.databaseUrl, SQS_ENDPOINT: cfg.sqsEndpoint },
+        env: { ...process.env, PORT: String(port), DATABASE_URL: cfg.databaseUrl, SQS_ENDPOINT: cfg.sqsEndpoint, SQS_CONSUMER_ENABLED: 'false' },
         stdout: 'ignore',
         stderr: 'ignore',
       }),

@@ -4,10 +4,10 @@
 
 **Blocked by:** 09
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Ack somente após commit
-- [ ] Erro de negócio → terminal + ack; transitório → retry com backoff; permanente → DLQ após limite
-- [ ] Em SIGTERM conclui mensagens em andamento ou devolve visibilidade
-- [ ] Redelivery não duplica efeitos
-- [ ] Testes de integração de inbox, redelivery, retry e DLQ com LocalStack real
+- [x] Ack somente após commit
+- [x] Erro de negócio → terminal + ack; transitório → retry com backoff; permanente → DLQ após limite
+- [x] Em SIGTERM conclui mensagens em andamento ou devolve visibilidade
+- [x] Redelivery não duplica efeitos
+- [x] Testes de integração de inbox, redelivery, retry e DLQ com LocalStack real

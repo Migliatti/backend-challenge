@@ -11,6 +11,7 @@ import { WalletRepository } from './wallets/wallet.repository';
 import { WageringController } from './wagering/wagering.controller';
 import { WageringRepository } from './wagering/wagering.repository';
 import { OutboxWorker } from './outbox/outbox.worker';
+import { WagerConsumerWorker } from './wagering/wagering.consumer.worker';
 import { QueriesController } from './queries/queries.controller';
 import { QueriesRepository } from './queries/queries.repository';
 import { APP_CONFIG } from './tokens';
@@ -27,6 +28,7 @@ class AppModule {
         WalletRepository,
         WageringRepository,
         OutboxWorker,
+        WagerConsumerWorker,
         QueriesRepository,
         {
           provide: SQSClient,

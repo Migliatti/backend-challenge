@@ -33,7 +33,7 @@ export class WageringController {
     @Res({ passthrough: true }) res: Response,
   ) {
     try {
-      const tx = parse(key, body);
+      const tx = parseTransaction(key, body);
       const result = await this.repo.submitBet(tx, new Date());
       res.status(HTTP_STATUS_BY_TX_STATUS[result.status]);
       return view(result);
@@ -59,7 +59,7 @@ function toHttp(err: unknown): HttpException {
 }
 
 /** Connection/serialization/lock problems are transient (503); anything else is a permanent 500. */
-function classifyInfraError(err: unknown): WageringError {
+export function classifyInfraError(err: unknown): WageringError {
   const code = (err as { code?: string })?.code ?? '';
   const transient =
     /^(08|53|57P|40001|40P01|55P03)/.test(code) ||
@@ -70,7 +70,7 @@ function classifyInfraError(err: unknown): WageringError {
     : new WageringError(FailureCode.InternalError, 'Internal error');
 }
 
-function parse(key: string | undefined, body: unknown): WagerTransaction {
+export function parseTransaction(key: string | undefined, body: unknown): WagerTransaction {
   const invalid = (msg: string) => new WageringError(FailureCode.InvalidPayload, msg);
   if (typeof key !== 'string' || key.trim() === '' || key.length > 255)
     throw new WageringError(FailureCode.MissingIdempotencyKey, 'Idempotency-Key header is required');
