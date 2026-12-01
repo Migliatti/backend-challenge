@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import { MikroORM } from '@mikro-orm/postgresql';
 import { ormConfig } from '../../src/infrastructure/database/mikro-orm.config';
-import { startApp, testConfig, type RunningApp, assertLedgerInvariant } from '../harness';
+import { scrapeMetrics, startApp, testConfig, type RunningApp, assertLedgerInvariant } from '../harness';
 
 let app: RunningApp;
 let orm: MikroORM;
@@ -42,7 +42,7 @@ const reconcile = async (walletId: string) => {
   const res = await fetch(`${app.url}/wallets/${walletId}/reconciliation`, { method: 'POST' });
   return { status: res.status, body: await res.json() };
 };
-const metrics = async () => (await fetch(`${app.url}/metrics`)).json();
+const metrics = () => scrapeMetrics(app);
 
 describe('POST /wallets/:walletId/reconciliation', () => {
   test('consistent wallet: stored equals ledger-derived balance', async () => {
@@ -64,13 +64,13 @@ describe('POST /wallets/:walletId/reconciliation', () => {
     const w = await newWallet('100.00');
     await bet(w, '10.00');
     await orm.em.getConnection().execute('update wallets set balance_cents = 9500 where id = ?', [w.walletId]);
-    const before = (await metrics()).counters['reconciliation_divergences_total'] ?? 0;
+    const before = (await metrics()).get('reconciliation_divergences_total') ?? 0;
     const r = await reconcile(w.walletId);
     expect(r.body).toMatchObject({
       storedBalance: { amount: '95.00' }, calculatedBalance: { amount: '90.00' },
       difference: { amount: '5.00', currency: 'BRL' }, consistent: false, checkedEntries: 2,
     });
-    expect((await metrics()).counters['reconciliation_divergences_total']).toBe(before + 1);
+    expect((await metrics()).get('reconciliation_divergences_total')).toBe(before + 1);
     const [row] = await orm.em.getConnection().execute('select balance_cents from wallets where id = ?', [w.walletId]);
     expect(String(row?.balance_cents)).toBe('9500');
     // undo the injected drift so the global balance == ledger invariant (ticket 13) holds
@@ -84,12 +84,13 @@ describe('POST /wallets/:walletId/reconciliation', () => {
 
 describe('GET /metrics', () => {
   test('exposes transaction status counts, latency and outbox lag', async () => {
-    const before = (await metrics()).counters['wager_transactions_total{status="PROCESSED"}'] ?? 0;
+    const processed = 'wager_transactions_total{status="PROCESSED"}';
+    const before = (await metrics()).get(processed) ?? 0;
     const w = await newWallet('10.00');
     await bet(w, '1.00');
     const m = await metrics();
-    expect(m.counters['wager_transactions_total{status="PROCESSED"}']).toBe(before + 1);
-    expect(m.histograms['wager_processing_latency_ms'].count).toBeGreaterThan(0);
-    expect(typeof m.gauges['outbox_lag_ms']).toBe('number');
+    expect(m.get(processed)).toBe(before + 1);
+    expect(m.get('wager_processing_latency_ms_count')).toBeGreaterThan(0);
+    expect(typeof m.get('outbox_lag_ms')).toBe('number');
   });
 });

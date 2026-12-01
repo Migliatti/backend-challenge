@@ -9,7 +9,8 @@ export interface AppConfig {
   awsRegion: string;
   sqsEndpoint: string;
   sqsQueueName: string;
-  sqsReadyTimeoutMs: number;
+  /** Budget, in ms, of each dependency check behind `GET /health/ready`. */
+  readyTimeoutMs: number;
   sqsEventsQueueName: string;
   outboxPollMs: number;
   sqsDlqName: string;
@@ -90,7 +91,7 @@ export function loadConfig(env: Env = process.env): AppConfig {
     awsRegion: text('AWS_REGION', 'us-east-1'),
     sqsEndpoint: httpUrl('SQS_ENDPOINT', `http://localhost:${env.LOCALSTACK_PORT ?? 4566}`),
     sqsQueueName: fifoName('SQS_QUEUE_NAME', 'wager-transactions.fifo'),
-    sqsReadyTimeoutMs: integer('SQS_READY_TIMEOUT_MS', 3000, 0),
+    readyTimeoutMs: integer('READY_TIMEOUT_MS', 3000, 0),
     sqsEventsQueueName: fifoName('SQS_EVENTS_QUEUE_NAME', 'wallet-events.fifo'),
     outboxPollMs: integer('OUTBOX_POLL_MS', 1000, 0),
     sqsDlqName: fifoName('SQS_DLQ_NAME', 'wager-transactions-dlq.fifo'),

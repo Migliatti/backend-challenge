@@ -1,47 +1,57 @@
+import { collectDefaultMetrics, Counter, Gauge, Registry, Summary } from 'prom-client';
+
 /**
- * Process-local operational metrics (counters, gauges, latency summaries).
+ * Process-local operational metrics, backed by prom-client. Exposed in Prometheus
+ * text format on `GET /metrics` (see ObservabilityController).
  * Per-instance by design: an external scraper aggregates across instances.
  * Never used for correctness — only diagnostics.
  */
-interface Summary { count: number; sum: number; max: number }
 
-const key = (name: string, labels?: Record<string, string>) =>
-  labels ? `${name}{${Object.entries(labels).map(([k, v]) => `${k}="${v}"`).join(',')}}` : name;
+/** This process's registry: not the prom-client global one, so it is owned by the app. */
+export const registry = new Registry();
+collectDefaultMetrics({ register: registry });
 
 export class Metrics {
-  private readonly counters = new Map<string, number>();
-  private readonly gauges = new Map<string, number>();
-  private readonly histograms = new Map<string, Summary>();
+  private readonly counters = new Map<string, Counter<string>>();
+  private readonly gauges = new Map<string, Gauge<string>>();
+  private readonly summaries = new Map<string, Summary<string>>();
+
+  constructor(private readonly target: Registry) {}
 
   inc(name: string, labels?: Record<string, string>, by = 1): void {
-    const k = key(name, labels);
-    this.counters.set(k, (this.counters.get(k) ?? 0) + by);
+    let counter = this.counters.get(name);
+    if (!counter) {
+      counter = new Counter({
+        name,
+        help: name,
+        labelNames: Object.keys(labels ?? {}),
+        registers: [this.target],
+      });
+      this.counters.set(name, counter);
+    }
+    counter.inc(labels ?? {}, by);
   }
 
   set(name: string, value: number): void {
-    this.gauges.set(name, value);
+    let gauge = this.gauges.get(name);
+    if (!gauge) {
+      gauge = new Gauge({ name, help: name, registers: [this.target] });
+      this.gauges.set(name, gauge);
+    }
+    gauge.set(value);
   }
 
   observe(name: string, value: number): void {
-    const s = this.histograms.get(name) ?? { count: 0, sum: 0, max: 0 };
-    s.count++;
-    s.sum += value;
-    s.max = Math.max(s.max, value);
-    this.histograms.set(name, s);
-  }
-
-  snapshot() {
-    return {
-      counters: Object.fromEntries(this.counters),
-      gauges: Object.fromEntries(this.gauges),
-      histograms: Object.fromEntries(
-        [...this.histograms].map(([k, s]) => [k, { ...s, avg: s.count ? s.sum / s.count : 0 }]),
-      ),
-    };
+    let summary = this.summaries.get(name);
+    if (!summary) {
+      summary = new Summary({ name, help: name, percentiles: [], registers: [this.target] });
+      this.summaries.set(name, summary);
+    }
+    summary.observe(value);
   }
 }
 
-export const metrics = new Metrics();
+export const metrics = new Metrics(registry);
 
 /** Lock/serialization conflicts reported by Postgres (lock_not_available, deadlock, serialization). */
 export const isLockConflict = (err: unknown) =>

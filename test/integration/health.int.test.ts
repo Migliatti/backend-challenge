@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { eventually, pauseService, startService, stopService, unpauseService } from '../infra';
 import { startApp, testConfig, type RunningApp } from '../harness';
 
 describe('health endpoints (real Postgres + LocalStack)', () => {
@@ -27,26 +28,72 @@ describe('health endpoints (real Postgres + LocalStack)', () => {
   });
 });
 
-describe('readiness when dependencies are unreachable', () => {
-  test('returns 503 with postgres down', async () => {
-    const app = await startApp({ ...testConfig(), databaseUrl: 'postgres://app:app@127.0.0.1:1/app' });
-    try {
-      const res = await fetch(`${app.url}/health/ready`);
-      expect(res.status).toBe(503);
-      expect(await res.json()).toMatchObject({ status: 'error', checks: { postgres: 'down', sqs: 'up' } });
-    } finally {
-      await app.close();
+/**
+ * Ticket 1.4: readiness fails and names the dependency that is down. Outages are
+ * real: the Postgres / LocalStack containers of the test stack are stopped or
+ * paused, and always brought back afterwards.
+ */
+describe('readiness when a real dependency is down', () => {
+  let app: RunningApp;
+
+  beforeAll(async () => {
+    app = await startApp(testConfig());
+  });
+  afterAll(async () => {
+    // A paused container must be unpaused before it can be started again.
+    for (const restore of [() => unpauseService('postgres'), () => startService('postgres'), () => startService('localstack')]) {
+      try {
+        restore();
+      } catch {
+        // already in the desired state
+      }
     }
+    await app?.close();
   });
 
-  test('returns 503 with sqs down', async () => {
-    const app = await startApp({ ...testConfig(), sqsEndpoint: 'http://127.0.0.1:1' });
+  const ready = async () => {
+    const res = await fetch(`${app.url}/health/ready`);
+    return { status: res.status, body: (await res.json()) as Record<string, unknown> };
+  };
+  const recovered = () =>
+    eventually(async () => ((await ready()).status === 200 ? true : undefined), 60_000);
+
+  test('Postgres stopped: 503 names postgres as down, sqs stays up; restarted: ready again', async () => {
+    stopService('postgres');
     try {
-      const res = await fetch(`${app.url}/health/ready`);
+      const res = await ready();
       expect(res.status).toBe(503);
-      expect(await res.json()).toMatchObject({ status: 'error', checks: { postgres: 'up', sqs: 'down' } });
+      expect(res.body).toMatchObject({ status: 'error', checks: { postgres: 'down', sqs: 'up' } });
     } finally {
-      await app.close();
+      startService('postgres');
     }
-  });
+    expect(await recovered()).toBe(true);
+  }, 120_000);
+
+  test('LocalStack stopped: 503 names sqs as down, postgres stays up; restarted: ready again', async () => {
+    stopService('localstack');
+    try {
+      const res = await ready();
+      expect(res.status).toBe(503);
+      expect(res.body).toMatchObject({ status: 'error', checks: { postgres: 'up', sqs: 'down' } });
+    } finally {
+      startService('localstack');
+    }
+    expect(await recovered()).toBe(true);
+  }, 120_000);
+
+  test('a hung Postgres fails readiness within the timeout instead of hanging the probe', async () => {
+    pauseService('postgres');
+    try {
+      const started = Date.now();
+      // The probe must answer on its own: the client gives up after 10s, which fails the test instead of hanging it.
+      const res = await fetch(`${app.url}/health/ready`, { signal: AbortSignal.timeout(10_000) });
+      expect(res.status).toBe(503);
+      expect(await res.json()).toMatchObject({ checks: { postgres: 'down', sqs: 'up' } });
+      expect(Date.now() - started).toBeLessThan(10_000);
+    } finally {
+      unpauseService('postgres');
+    }
+    expect(await recovered()).toBe(true);
+  }, 120_000);
 });

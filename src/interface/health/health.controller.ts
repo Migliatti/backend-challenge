@@ -1,11 +1,20 @@
 import { Controller, Get, HttpStatus, Inject, Res } from '@nestjs/common';
 import type { Response } from 'express';
 import { MikroORM } from '@mikro-orm/postgresql';
-import { GetQueueUrlCommand, SQSClient } from '@aws-sdk/client-sqs';
+import { GetQueueAttributesCommand, GetQueueUrlCommand, SQSClient } from '@aws-sdk/client-sqs';
 import { APP_CONFIG } from '../../tokens';
 import type { AppConfig } from '../../config';
 
 type Status = 'up' | 'down';
+
+/** Rejects if `work` has not settled within `ms`; the losing timer is always cleared. */
+const withTimeout = <T>(work: Promise<T>, ms: number): Promise<T> => {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const expired = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`timed out after ${ms}ms`)), ms);
+  });
+  return Promise.race([work, expired]).finally(() => clearTimeout(timer));
+};
 
 @Controller('health')
 export class HealthController {
@@ -31,18 +40,23 @@ export class HealthController {
 
   private async checkPostgres(): Promise<Status> {
     try {
-      await this.orm.em.getConnection().execute('select 1');
+      await withTimeout(this.orm.em.getConnection().execute('select 1'), this.config.readyTimeoutMs);
       return 'up';
     } catch {
       return 'down';
     }
   }
 
+  /** The main queue must resolve by name and answer GetQueueAttributes, within one shared budget. */
   private async checkSqs(): Promise<Status> {
     try {
-      await this.sqs.send(new GetQueueUrlCommand({ QueueName: this.config.sqsQueueName }), {
-        abortSignal: AbortSignal.timeout(this.config.sqsReadyTimeoutMs),
-      });
+      const abortSignal = AbortSignal.timeout(this.config.readyTimeoutMs);
+      const { QueueUrl } = await this.sqs.send(
+        new GetQueueUrlCommand({ QueueName: this.config.sqsQueueName }),
+        { abortSignal },
+      );
+      if (!QueueUrl) return 'down';
+      await this.sqs.send(new GetQueueAttributesCommand({ QueueUrl, AttributeNames: ['QueueArn'] }), { abortSignal });
       return 'up';
     } catch {
       return 'down';

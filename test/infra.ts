@@ -1,4 +1,34 @@
 import { connect } from 'node:net';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = fileURLToPath(new URL('..', import.meta.url));
+
+function compose(...args: string[]): void {
+  // COMPOSE_PROJECT_NAME is inherited from scripts/test-int.sh, so only this run's containers are touched.
+  const r = Bun.spawnSync(['docker', 'compose', '-f', 'compose.test.yml', ...args], {
+    cwd: ROOT,
+    stdout: 'ignore',
+    stderr: 'pipe',
+  });
+  if (r.exitCode !== 0) throw new Error(`docker compose ${args.join(' ')}: ${r.stderr.toString()}`);
+}
+
+/** Real containers of the test stack (compose.test.yml). Tests use these to simulate outages, never mocks. */
+export const stopService = (service: 'postgres' | 'localstack') => compose('stop', service);
+export const startService = (service: 'postgres' | 'localstack') => compose('up', '-d', '--wait', service);
+export const pauseService = (service: 'postgres' | 'localstack') => compose('pause', service);
+export const unpauseService = (service: 'postgres' | 'localstack') => compose('unpause', service);
+
+/** Retries `fn` until it returns a value (not undefined) or the timeout expires. */
+export async function eventually<T>(fn: () => Promise<T | undefined>, timeoutMs = 30_000): Promise<T> {
+  const until = Date.now() + timeoutMs;
+  for (;;) {
+    const v = await fn().catch(() => undefined);
+    if (v !== undefined) return v;
+    if (Date.now() > until) throw new Error('condition not met in time');
+    await Bun.sleep(250);
+  }
+}
 
 function reachable(host: string, port: number, timeoutMs = 1000): Promise<boolean> {
   return new Promise((resolve) => {
