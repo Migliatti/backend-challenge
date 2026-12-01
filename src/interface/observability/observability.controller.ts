@@ -50,7 +50,11 @@ export class ObservabilityController {
     metrics.walletReconciliations.inc();
     if (!consistent) {
       metrics.walletReconciliationDivergence.inc();
-      log('error', 'reconciliation.divergence', { walletId, consistent, checkedEntries });
+      // The sign of the difference only: the balances and the amount never reach the log.
+      log('error', 'reconciliation.divergence', {
+        walletId, consistent, checkedEntries, errorClass: 'permanent',
+        differenceSign: stored > calculated ? 'positive' : 'negative',
+      });
     }
     return {
       walletId,

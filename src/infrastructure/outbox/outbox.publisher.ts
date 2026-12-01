@@ -2,7 +2,10 @@ import { GetQueueUrlCommand, SendMessageCommand, type SQSClient } from '@aws-sdk
 import type { MikroORM } from '@mikro-orm/postgresql';
 import { OutboxMessage } from '../../domain/events/outbox-message';
 import { metrics } from '../observability/metrics';
+import { currentCorrelationId, runWithLogContext } from '../observability/correlation';
+import { log } from '../observability/logger';
 import type { IntegrationEvent } from '../../domain/events/integration-event';
+import { randomUUID } from 'node:crypto';
 
 /** Where published events go. Must be safe to call twice for the same message. */
 export interface EventSink {
@@ -11,13 +14,17 @@ export interface EventSink {
 
 type Exec = (q: string, p: unknown[]) => Promise<any[]>;
 
-/** Inserts the events' outbox rows using the caller's transaction (`run`). */
+/**
+ * Inserts the events' outbox rows using the caller's transaction (`run`). The running unit of work's
+ * correlation id is stored with each row, so the publisher logs under the same id.
+ */
 export async function enqueueOutbox(run: Exec, events: IntegrationEvent<unknown>[]): Promise<void> {
+  const correlationId = currentCorrelationId() ?? null;
   for (const m of events.map((e) => OutboxMessage.enqueue(e))) {
     await run(
-      `insert into outbox_messages (id, aggregate_id, event_type, payload, occurred_at, attempts, next_attempt_at)
-       values (?, ?, ?, ?::jsonb, ?, ?, ?)`,
-      [m.id, m.aggregateId, m.eventType, JSON.stringify(m.payload), m.occurredAt, m.attempts, m.nextAttemptAt],
+      `insert into outbox_messages (id, aggregate_id, event_type, payload, occurred_at, attempts, next_attempt_at, correlation_id)
+       values (?, ?, ?, ?::jsonb, ?, ?, ?, ?)`,
+      [m.id, m.aggregateId, m.eventType, JSON.stringify(m.payload), m.occurredAt, m.attempts, m.nextAttemptAt, correlationId],
     );
   }
 }
@@ -62,6 +69,7 @@ export class OutboxPublisher {
         OutboxMessage.rehydrate({
           id: r.id, aggregateId: r.aggregate_id, eventType: r.event_type, payload: r.payload,
           occurredAt: new Date(r.occurred_at), attempts: r.attempts, nextAttemptAt: new Date(r.next_attempt_at),
+          correlationId: r.correlation_id ?? undefined,
         }),
       )
       .sort((a: OutboxMessage, b: OutboxMessage) => a.occurredAt.getTime() - b.occurredAt.getTime());
@@ -86,19 +94,25 @@ export class OutboxPublisher {
     const conn = this.orm.em.getConnection();
     let published = 0;
     for (const m of await this.claim(now)) {
-      try {
-        await this.sink.publish(m);
-        m.markPublished(new Date());
-        await conn.execute(`update outbox_messages set published_at = ? where id = ?`, [m.publishedAt, m.id]);
-        published++;
-        metrics.outboxPublishAttempts.inc({ result: 'published' });
-      } catch {
-        metrics.outboxPublishAttempts.inc({ result: 'failed' });
-        m.scheduleRetry(now);
-        await conn.execute(`update outbox_messages set attempts = ?, next_attempt_at = ? where id = ?`, [
-          m.attempts, m.nextAttemptAt, m.id,
-        ]);
-      }
+      // Each row is its own unit of work: its lines carry the correlation id it was written under and its event id.
+      await runWithLogContext({ correlationId: m.correlationId ?? randomUUID(), messageId: m.id }, async () => {
+        try {
+          await this.sink.publish(m);
+          m.markPublished(new Date());
+          await conn.execute(`update outbox_messages set published_at = ? where id = ?`, [m.publishedAt, m.id]);
+          published++;
+          metrics.outboxPublishAttempts.inc({ result: 'published' });
+          log('info', 'outbox.published', { eventType: m.eventType });
+        } catch {
+          metrics.outboxPublishAttempts.inc({ result: 'failed' });
+          m.scheduleRetry(now);
+          await conn.execute(`update outbox_messages set attempts = ?, next_attempt_at = ? where id = ?`, [
+            m.attempts, m.nextAttemptAt, m.id,
+          ]);
+          // Publishing is retried with backoff, so a failure is transient.
+          log('warn', 'outbox.publish_failed', { eventType: m.eventType, errorClass: 'transient', attempts: m.attempts });
+        }
+      });
     }
     return published;
   }

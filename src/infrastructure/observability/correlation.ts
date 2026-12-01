@@ -19,6 +19,14 @@ export function runWithCorrelationId<T>(correlationId: string, fn: () => T): T {
   return store.run({ correlationId }, fn);
 }
 
+/**
+ * Runs `fn` as a new unit of work (a queue message, an outbox row, a reference attempt) with its
+ * own ids. Ids set inside do not leak into the caller's context.
+ */
+export function runWithLogContext<T>(context: LogContext, fn: () => T): T {
+  return store.run({ ...context }, fn);
+}
+
 export function currentCorrelationId(): string | undefined {
   return store.getStore()?.correlationId;
 }

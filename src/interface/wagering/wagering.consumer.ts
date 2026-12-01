@@ -6,6 +6,7 @@ import { FailureCode, OutcomeClass, WageringError } from '../../domain/wagering/
 import { failureCodeOf, parseTransaction, recordError, recordOutcome } from './wagering.controller';
 import { log } from '../../infrastructure/observability/logger';
 import { metrics } from '../../infrastructure/observability/metrics';
+import { correlationIdFrom, runWithLogContext, setLogContext } from '../../infrastructure/observability/correlation';
 import type { WageringRepository } from '../../infrastructure/wagering/wagering.repository';
 
 export const CONSUMER_NAME = 'wager-transactions';
@@ -104,7 +105,11 @@ export class WagerTransactionConsumer {
         }));
         continue;
       }
-      await this.handle(m, queue, dlq);
+      // Each queue message is its own unit of work: its lines carry its correlation id and SQS message id.
+      await runWithLogContext(
+        { correlationId: correlationOf(m), messageId: m.MessageId },
+        () => this.handle(m, queue, dlq),
+      );
     }
   }
 
@@ -115,13 +120,12 @@ export class WagerTransactionConsumer {
       const envelope = parseEnvelope(m.Body);
       const key = envelope.data?.idempotencyKey;
       const tx = parseTransaction(typeof key === 'string' ? key : undefined, envelope.data);
+      setLogContext({ walletId: tx.walletId, providerId: tx.providerId });
       const started = performance.now();
       const r = await this.repo.submitTransaction(tx, new Date(), { consumerName: CONSUMER_NAME, messageId: envelope.messageId });
-      recordOutcome(r, tx, {
-        correlationId: typeof key === 'string' ? key : undefined, messageId: envelope.messageId, channel: 'sqs',
-      }, started);
+      recordOutcome(r, tx, { channel: 'sqs' }, started);
     } catch (err) {
-      recordError(err, { messageId: m.MessageId, channel: 'sqs' });
+      recordError(err, { channel: 'sqs' });
       disposition = dispositionFor(err);
       reason = err instanceof SyntaxError ? 'MALFORMED_JSON' : failureCodeOf(err);
     }
@@ -131,7 +135,11 @@ export class WagerTransactionConsumer {
 
     if (disposition === 'retry') metrics.consumerRetries.inc({ reason });
     if (disposition === 'dlq') metrics.dlqMessages.inc({ reason });
-    if (disposition !== 'ack') log('warn', `sqs.${disposition}`, { messageId: m.MessageId, disposition, attempt });
+    // A message moved to the DLQ is a permanent failure (error); one returned for another attempt is transient (warn).
+    if (disposition !== 'ack') {
+      const errorClass = disposition === 'dlq' ? 'permanent' : 'transient';
+      log(errorClass === 'permanent' ? 'error' : 'warn', `sqs.${disposition}`, { disposition, attempt, failureCode: reason, errorClass });
+    }
     if (disposition === 'retry') {
       const delay = Math.min(this.backoffBaseMs * 2 ** (attempt - 1), 900_000);
       await this.sqs.send(new ChangeMessageVisibilityCommand({
@@ -154,6 +162,20 @@ interface Envelope {
   type: 'WagerTransactionRequested';
   occurredAt: string;
   data?: Record<string, unknown>;
+}
+
+/**
+ * Correlation id of a queue message: the producer's envelope messageId when the body is readable, else
+ * the SQS message id. An id that is not safe to log is replaced, as for X-Correlation-Id.
+ */
+export function correlationOf(m: Pick<Message, 'Body' | 'MessageId'>): string {
+  let producerId: unknown;
+  try {
+    producerId = (JSON.parse(m.Body ?? '') as { messageId?: unknown }).messageId;
+  } catch {
+    producerId = undefined; // unreadable: parseEnvelope reports it below
+  }
+  return correlationIdFrom(typeof producerId === 'string' ? producerId : m.MessageId);
 }
 
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/;

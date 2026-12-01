@@ -7,6 +7,9 @@ import type {
 } from '../../application/wagering/pending-reference.reprocessor';
 import { enqueueOutbox } from '../outbox/outbox.publisher';
 import { metrics } from '../observability/metrics';
+import { log } from '../observability/logger';
+import { runWithLogContext, setLogContext } from '../observability/correlation';
+import { levelFor } from '../observability/error-class';
 import {
   exec, loadReference, lockWallet, persistOutcome, rehydrateTransaction, setLockTimeout, type Run, type WagerTransactionRow,
 } from './wager-persistence';
@@ -51,6 +54,18 @@ export class PendingReferenceRepository implements PendingReferenceStore {
     now: Date,
     handle: (claimed: ClaimedReference) => Promise<void>,
   ): Promise<void> {
+    // One unit of work per claim: a fresh correlation id for this attempt, plus the transaction's ids.
+    return runWithLogContext(
+      { correlationId: randomUUID(), transactionId: candidate.id, walletId: candidate.walletId },
+      () => this.attempt(candidate, now, handle),
+    );
+  }
+
+  private async attempt(
+    candidate: PendingReferenceCandidate,
+    now: Date,
+    handle: (claimed: ClaimedReference) => Promise<void>,
+  ): Promise<void> {
     // Counter updates are deferred until the transaction commits: a rolled-back outcome counts nothing.
     const onCommit: (() => void)[] = [];
     try {
@@ -71,6 +86,7 @@ export class PendingReferenceRepository implements PendingReferenceStore {
 
         onCommit.push(() => metrics.pendingReferenceAttempts.inc());
         const transaction = rehydrateTransaction(row);
+        setLogContext({ providerId: transaction.providerId });
         await handle({
           wallet,
           transaction,
@@ -87,6 +103,11 @@ export class PendingReferenceRepository implements PendingReferenceStore {
             await enqueueOutbox(run, events);
             const outcome = { kind: transaction.kind, status: transaction.status, failure_code: transaction.failureCode ?? '' };
             onCommit.push(() => metrics.wagerTransactions.inc({ channel: 'worker', ...outcome }));
+            // Logged on commit, like the counters: a rolled-back outcome is not a result.
+            onCommit.push(() => log('info', 'wager.processed', {
+              channel: 'worker', kind: transaction.kind, transactionId: transaction.id, walletId: transaction.walletId,
+              providerId: transaction.providerId, status: transaction.status, failureCode: transaction.failureCode,
+            }));
             if (transaction.failureCode === FailureCode.ReferenceNotFound) {
               onCommit.push(() => metrics.pendingReferenceExpired.inc());
             }
@@ -94,7 +115,11 @@ export class PendingReferenceRepository implements PendingReferenceStore {
         });
       });
     } catch (error) {
-      if (this.isTransient(error)) metrics.pendingReferenceTransientErrors.inc();
+      const transient = this.isTransient(error);
+      if (transient) metrics.pendingReferenceTransientErrors.inc();
+      log(levelFor(transient ? 'transient' : 'permanent'), 'pending_reference.attempt_failed', {
+        errorClass: transient ? 'transient' : 'permanent',
+      });
       throw error;
     }
     for (const count of onCommit) count();

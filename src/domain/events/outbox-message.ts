@@ -9,6 +9,8 @@ export interface OutboxMessageState {
   attempts: number;
   nextAttemptAt?: Date;
   publishedAt?: Date;
+  /** Correlation id of the unit of work that wrote the event (log context only, not part of the payload). */
+  correlationId?: string;
 }
 
 export const OUTBOX_BASE_BACKOFF_MS = 1000;
@@ -25,6 +27,7 @@ export class OutboxMessage {
     private _attempts: number,
     private _nextAttemptAt?: Date,
     private _publishedAt?: Date,
+    readonly correlationId?: string,
   ) {}
 
   static enqueue(event: IntegrationEvent<unknown>): OutboxMessage {
@@ -33,7 +36,9 @@ export class OutboxMessage {
   }
 
   static rehydrate(s: OutboxMessageState): OutboxMessage {
-    return new OutboxMessage(s.id, s.aggregateId, s.eventType, s.payload, s.occurredAt, s.attempts, s.nextAttemptAt, s.publishedAt);
+    return new OutboxMessage(
+      s.id, s.aggregateId, s.eventType, s.payload, s.occurredAt, s.attempts, s.nextAttemptAt, s.publishedAt, s.correlationId,
+    );
   }
 
   get attempts(): number { return this._attempts; }

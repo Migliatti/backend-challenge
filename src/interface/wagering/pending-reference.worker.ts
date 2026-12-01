@@ -6,6 +6,8 @@ import { MikroORM } from '@mikro-orm/postgresql';
 import { PendingReferenceRepository } from '../../infrastructure/wagering/pending-reference.repository';
 import { GAUGE_SAMPLE_MS, schedulePeriodic } from '../../infrastructure/observability/periodic';
 import { log } from '../../infrastructure/observability/logger';
+import { runWithLogContext } from '../../infrastructure/observability/correlation';
+import { randomUUID } from 'node:crypto';
 
 /**
  * Scheduler: runs the PendingReferenceReprocessor every `pendingReferencePollMs` (0 disables). The
@@ -45,9 +47,12 @@ export class PendingReferenceWorker implements OnApplicationBootstrap, OnApplica
   private schedule(): void {
     if (this.stopped) return;
     this.timer = setTimeout(() => {
-      this.running = this.reprocessor.runOnce().catch((error: unknown) => {
+      // One sweep is one unit of work. Only permanent errors reach here: transient ones are retried per row.
+      this.running = runWithLogContext({ correlationId: randomUUID() }, () => this.reprocessor.runOnce()).catch((error: unknown) => {
         // Only the error's code is logged: its message may echo database values.
-        log('error', 'pending_reference.sweep_failed', { error: (error as { code?: string })?.code ?? 'Error' });
+        log('error', 'pending_reference.sweep_failed', {
+          error: (error as { code?: string })?.code ?? 'Error', errorClass: 'permanent',
+        });
       }).finally(() => this.schedule());
     }, this.config.pendingReferencePollMs);
   }

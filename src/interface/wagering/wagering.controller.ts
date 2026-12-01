@@ -10,6 +10,7 @@ import {
 import { payloadHash } from '../../domain/wagering/payload-hash';
 import { log } from '../../infrastructure/observability/logger';
 import { setLogContext } from '../../infrastructure/observability/correlation';
+import { errorClassOf, levelFor } from '../../infrastructure/observability/error-class';
 import { metrics, type Channel } from '../../infrastructure/observability/metrics';
 import { isLockConflict } from '../../infrastructure/database/sqlstate';
 import { WageringRepository, type SubmissionResult } from '../../infrastructure/wagering/wagering.repository';
@@ -67,9 +68,8 @@ export class WageringController {
   }
 }
 
+/** Ids of the unit of work (correlationId, messageId) come from the log context, not from here. */
 interface SubmissionContext {
-  correlationId?: string;
-  messageId?: string;
   channel: Channel;
 }
 
@@ -87,7 +87,7 @@ export function recordOutcome(r: SubmissionResult, tx: WagerTransaction, ctx: Su
     });
   }
   log('info', r.idempotentReplay ? 'wager.duplicate' : 'wager.processed', {
-    ...ctx, transactionId: r.transactionId, walletId: tx.walletId, providerId: tx.providerId,
+    channel: ctx.channel, kind: tx.kind, transactionId: r.transactionId, walletId: tx.walletId, providerId: tx.providerId,
     status: r.status, failureCode: r.failureCode, durationMs,
   });
 }
@@ -102,7 +102,8 @@ export function recordError(err: unknown, ctx: SubmissionContext): void {
   if (isLockConflict(err)) metrics.walletLockTimeouts.inc();
   if (code === FailureCode.IdempotencyConflict) metrics.idempotencyConflicts.inc({ channel: ctx.channel });
   metrics.wagerErrors.inc({ channel: ctx.channel, failure_code: code });
-  log(err instanceof WageringError ? 'warn' : 'error', 'wager.failed', { ...ctx, failureCode: code });
+  const errorClass = errorClassOf(err);
+  log(levelFor(errorClass), 'wager.failed', { channel: ctx.channel, failureCode: code, errorClass });
 }
 
 function view(r: SubmissionResult) {
