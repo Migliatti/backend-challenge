@@ -3,3 +3,4 @@ node_modules
 
 # Load test reports (timestamped folders written by `bun run test:load`)
 reports/
+.scratch/
