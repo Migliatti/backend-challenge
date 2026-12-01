@@ -2,7 +2,7 @@ import {
   ChangeMessageVisibilityCommand, DeleteMessageCommand, GetQueueUrlCommand, ReceiveMessageCommand,
   SendMessageCommand, type Message, type SQSClient,
 } from '@aws-sdk/client-sqs';
-import { FailureCode, OUTCOME_BY_FAILURE_CODE, OutcomeClass, WageringError } from '../../domain/wagering/failure-code';
+import { FailureCode, OutcomeClass, WageringError } from '../../domain/wagering/failure-code';
 import { failureCodeOf, parseTransaction, recordError, recordOutcome } from './wagering.controller';
 import { log } from '../../infrastructure/observability/logger';
 import { metrics } from '../../infrastructure/observability/metrics';
@@ -29,7 +29,7 @@ type Disposition = 'ack' | 'retry' | 'dlq';
 export function dispositionFor(err: unknown): Disposition {
   if (err instanceof SyntaxError) return 'dlq'; // malformed JSON never becomes valid
   if (!(err instanceof WageringError)) return 'retry';
-  switch (OUTCOME_BY_FAILURE_CODE[err.code]) {
+  switch (err.outcome) {
     case OutcomeClass.TransientFailure: return 'retry';
     case OutcomeClass.NotFound:
     case OutcomeClass.IdempotencyConflict:
@@ -158,10 +158,10 @@ interface Envelope {
 
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/;
 
-/** README section 10 envelope; anything else is a permanent INVALID_PAYLOAD (DLQ). */
+/** README section 10 envelope; anything else is a permanent VALIDATION_ERROR (DLQ). */
 export function parseEnvelope(body: string | undefined): Envelope {
   const e = JSON.parse(body ?? '') as Partial<Record<keyof Envelope, unknown>> | null;
-  const invalid = (msg: string) => new WageringError(FailureCode.InvalidPayload, msg);
+  const invalid = (msg: string) => new WageringError(FailureCode.ValidationError, msg);
   if (typeof e !== 'object' || e === null) throw invalid('envelope must be an object');
   if (typeof e.messageId !== 'string' || !e.messageId) throw invalid('messageId is required');
   if (e.type !== 'WagerTransactionRequested') throw invalid('type must be WagerTransactionRequested');

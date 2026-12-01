@@ -1,22 +1,25 @@
-import { Injectable } from '@nestjs/common';
+import { Inject, Injectable } from '@nestjs/common';
 import { MikroORM } from '@mikro-orm/postgresql';
+import type { AppConfig } from '../../config';
+import { APP_CONFIG } from '../../tokens';
 import type { Money } from '../../domain/money/money';
 import { WagerTransaction, WagerTransactionStatus } from '../../domain/wallet/wager-transaction';
 import { applyTransaction } from '../../domain/wagering/apply-transaction';
-import { FailureCode, WageringError } from '../../domain/wagering/failure-code';
-import { eventsForTransaction } from '../../domain/events/integration-event';
+import { FailureCode, WageringError, discloseBalanceFor } from '../../domain/wagering/failure-code';
+import { WagerTransactionRejected, eventsForTransaction } from '../../domain/events/integration-event';
 import { fromCents, toCents } from '../database/money-mapper';
 import { enqueueOutbox } from '../outbox/outbox.publisher';
 import { schedulePendingReference } from './pending-reference.repository';
 import { classifyInfraError } from './infra-error';
 import {
-  exec, loadReference, lockWallet, persistOutcome, type Run, type WagerTransactionRow,
+  exec, loadReference, lockWallet, persistOutcome, setLockTimeout, type Run, type WagerTransactionRow,
 } from './wager-persistence';
 
 export interface SubmissionResult {
   transactionId: string;
   status: WagerTransactionStatus;
-  balance: Money;
+  /** Absent for WALLET_NOT_FOUND: no balance is disclosed for a wallet the caller may not own. */
+  balance?: Money;
   failureCode?: FailureCode;
   idempotentReplay: boolean;
 }
@@ -30,7 +33,7 @@ export interface InboxReceipt {
 /**
  * Atomic processing of a submitted wager transaction (BET, WIN, LOSS, REFUND,
  * ROLLBACK) under the wallet row lock. Idempotency is enforced by the unique
- * index on idempotency_key (+ provider/external unique): the insert uses
+ * index on (provider_id, idempotency_key) (+ provider/external unique): the insert uses
  * ON CONFLICT DO NOTHING, so a concurrent duplicate blocks on the index until
  * the first commits, then falls through to the replay/conflict lookup.
  * A permanent (non-transient, unclassified) error rolls the work back and is
@@ -38,14 +41,21 @@ export interface InboxReceipt {
  */
 @Injectable()
 export class WageringRepository {
-  constructor(private readonly orm: MikroORM) {}
+  private readonly lockTimeoutMs: number;
+
+  constructor(
+    private readonly orm: MikroORM,
+    @Inject(APP_CONFIG) config: Pick<AppConfig, 'wagerLockTimeoutMs'>,
+  ) {
+    this.lockTimeoutMs = config.wagerLockTimeoutMs;
+  }
 
   async submitTransaction(tx: WagerTransaction, now: Date, inbox?: InboxReceipt): Promise<SubmissionResult> {
     let fresh: SubmissionResult | undefined;
     try {
       fresh = await this.process(tx, now, inbox);
     } catch (err) {
-      if (classifyInfraError(err).code !== FailureCode.InternalError) throw err;
+      if (classifyInfraError(err).code !== FailureCode.PermanentProcessingError) throw err;
       fresh = await this.recordFailed(tx, now, inbox).catch(() => { throw err; });
     }
     return fresh ?? this.resolveDuplicate(tx);
@@ -59,8 +69,11 @@ export class WageringRepository {
   private process(tx: WagerTransaction, now: Date, inbox?: InboxReceipt): Promise<SubmissionResult | undefined> {
     return this.orm.em.fork().transactional(async (em) => {
       const run: Run = (q, p) => exec(em, q, p);
+      await setLockTimeout(run, this.lockTimeoutMs);
       const wallet = await lockWallet(run, tx.walletId);
-      if (!wallet) throw new WageringError(FailureCode.WalletNotFound, 'Wallet not found');
+      // Unknown wallet: born REJECTED so the row can satisfy the schema rule that only
+      // WALLET_NOT_FOUND rejections may reference a missing wallet. No lock, balance or ledger involved.
+      if (!wallet) tx.reject(FailureCode.WalletNotFound, now);
       if (inbox) {
         // Same SQL transaction as the effects below: a redelivered message finds its row and replays.
         const fresh = await run(
@@ -73,22 +86,33 @@ export class WageringRepository {
       const inserted = await run(
         `insert into wager_transactions (id, provider_id, external_transaction_id, idempotency_key, payload_hash,
            wallet_id, player_id, round_id, game_id, kind, amount_cents, currency, reference_external_transaction_id,
-           status, created_at)
-         values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           status, failure_code, processed_at, created_at)
+         values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          on conflict do nothing returning id`,
         [tx.id, tx.providerId, tx.externalTransactionId, tx.idempotencyKey, tx.payloadHash, tx.walletId, tx.playerId,
           tx.roundId, tx.gameId, tx.kind, toCents(tx.money), tx.money.currency,
-          tx.referenceExternalTransactionId ?? null, tx.status, tx.createdAt],
+          tx.referenceExternalTransactionId ?? null, tx.status, tx.failureCode ?? null, tx.processedAt ?? null,
+          tx.createdAt],
       );
       if (inserted.length === 0) return undefined; // duplicate: resolved below, outside this tx
 
+      if (!wallet) {
+        await persistOutcome(run, tx, undefined);
+        await enqueueOutbox(run, [WagerTransactionRejected.from(tx, { correlationId: tx.idempotencyKey, at: now })]);
+        return {
+          transactionId: tx.id, status: tx.status, balance: undefined, failureCode: tx.failureCode,
+          idempotentReplay: false,
+        } satisfies SubmissionResult;
+      }
       const reversal = await loadReference(run, tx);
       const { entry } = this.apply(wallet, tx, { at: now, ...reversal });
       await persistOutcome(run, tx, wallet, entry);
       await schedulePendingReference(run, tx, now);
       await enqueueOutbox(run, eventsForTransaction(tx, wallet, entry, { correlationId: tx.idempotencyKey, at: now }));
       return {
-        transactionId: tx.id, status: tx.status, balance: wallet.balance, failureCode: tx.failureCode,
+        transactionId: tx.id, status: tx.status,
+        balance: discloseBalanceFor(tx.failureCode) ? wallet.balance : undefined,
+        failureCode: tx.failureCode,
         idempotentReplay: false,
       } satisfies SubmissionResult;
     });
@@ -102,10 +126,11 @@ export class WageringRepository {
   private recordFailed(tx: WagerTransaction, now: Date, inbox?: InboxReceipt): Promise<SubmissionResult | undefined> {
     return this.orm.em.fork().transactional(async (em) => {
       const run: Run = (q, p) => exec(em, q, p);
+      await setLockTimeout(run, this.lockTimeoutMs);
       const [w] = await run('select balance_cents, currency from wallets where id = ?', [tx.walletId]);
       if (!w) return undefined;
       const failed = WagerTransaction.rehydrate({ ...stateOf(tx), status: WagerTransactionStatus.Pending });
-      failed.fail(FailureCode.InternalError, now);
+      failed.fail(FailureCode.PermanentProcessingError, now);
       const inserted = await run(
         `insert into wager_transactions (id, provider_id, external_transaction_id, idempotency_key, payload_hash,
            wallet_id, player_id, round_id, game_id, kind, amount_cents, currency, reference_external_transaction_id,
@@ -134,20 +159,22 @@ export class WageringRepository {
 
   private async resolveDuplicate(tx: WagerTransaction): Promise<SubmissionResult> {
     const [row] = (await this.orm.em.getConnection().execute(
-      `select * from wager_transactions where idempotency_key = ? or (provider_id = ? and external_transaction_id = ?)
+      `select * from wager_transactions
+       where (provider_id = ? and idempotency_key = ?) or (provider_id = ? and external_transaction_id = ?)
        order by (idempotency_key = ?) desc limit 1`,
-      [tx.idempotencyKey, tx.providerId, tx.externalTransactionId, tx.idempotencyKey],
+      [tx.providerId, tx.idempotencyKey, tx.providerId, tx.externalTransactionId, tx.idempotencyKey],
     )) as WagerTransactionRow[];
-    if (!row) throw new WageringError(FailureCode.TransientFailure, 'Duplicate vanished; retry');
+    if (!row) throw new WageringError(FailureCode.TemporarilyUnavailable, 'Duplicate vanished; retry');
     if (row.idempotency_key !== tx.idempotencyKey || row.payload_hash !== tx.payloadHash)
       throw new WageringError(FailureCode.IdempotencyConflict, 'Idempotency-Key already used with a different payload');
     const currency = String(row.currency).trim();
-    if (row.result_balance_cents == null)
-      throw new WageringError(FailureCode.TransientFailure, 'Original request still in flight; retry');
+    const disclosed = discloseBalanceFor(row.failure_code);
+    if (row.result_balance_cents == null && disclosed)
+      throw new WageringError(FailureCode.TemporarilyUnavailable, 'Original request still in flight; retry');
     return {
       transactionId: row.id,
       status: row.status,
-      balance: fromCents(row.result_balance_cents, currency),
+      balance: disclosed ? fromCents(row.result_balance_cents as string | number, currency) : undefined,
       failureCode: row.failure_code ?? undefined,
       idempotentReplay: true,
     };

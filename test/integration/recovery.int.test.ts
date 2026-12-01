@@ -110,7 +110,7 @@ describe('recovery', () => {
         return sqs.send(cmd as never, opts as never);
       },
     } as unknown as SQSClient;
-    const doomed = new WagerTransactionConsumer(new WageringRepository(orm), dying, {
+    const doomed = new WagerTransactionConsumer(new WageringRepository(orm, testConfig()), dying, {
       queueName: cfg.sqsQueueName, dlqName: cfg.sqsDlqName, waitTimeSeconds: 1,
     });
     for (let i = 0; i < 15 && !crashedAtAck; i++) await doomed.pollOnce().catch(() => undefined);

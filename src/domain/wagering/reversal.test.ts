@@ -17,10 +17,10 @@ const ref = (kind: K, o: Over = {}) =>
     walletId: o.walletId ?? 'w1', playerId: o.playerId ?? 'p1', roundId: o.roundId ?? 'r', gameId: 'g', kind,
     money: o.money ?? brl('40.00'), createdAt: at, status: o.status ?? S.Processed,
   });
-const rev = (kind: K, money = brl('40.00')) =>
+const rev = (kind: K, money = brl('40.00'), playerId = 'p1') =>
   WagerTransaction.create({
     id: 't1', providerId: 'prov', externalTransactionId: 'x1', idempotencyKey: 'k', payloadHash: 'h',
-    walletId: 'w1', playerId: 'p1', roundId: 'r', gameId: 'g', kind, money, referenceExternalTransactionId: 'x0',
+    walletId: 'w1', playerId, roundId: 'r', gameId: 'g', kind, money, referenceExternalTransactionId: 'x0',
     createdAt: at,
   });
 const run = (w: Wallet, t: WagerTransaction, r?: WagerTransaction, alreadyReversed = false) =>
@@ -36,10 +36,10 @@ describe('REFUND', () => {
   });
   test('rejects non-BET reference, partial amount, already reversed, and unprocessed reference', () => {
     const cases: [WagerTransaction, WagerTransaction, boolean, FailureCode][] = [
-      [rev(K.Refund), ref(K.Win), false, FailureCode.InvalidReferenceKind],
-      [rev(K.Refund, brl('10.00')), ref(K.Bet), false, FailureCode.ReferenceAmountMismatch],
-      [rev(K.Refund), ref(K.Bet), true, FailureCode.AlreadyReversed],
-      [rev(K.Refund), ref(K.Bet, { status: S.Rejected }), false, FailureCode.ReferenceNotProcessed],
+      [rev(K.Refund), ref(K.Win), false, FailureCode.ReferenceKindInvalid],
+      [rev(K.Refund, brl('10.00')), ref(K.Bet), false, FailureCode.AmountMismatch],
+      [rev(K.Refund), ref(K.Bet), true, FailureCode.ReferenceAlreadyReversed],
+      [rev(K.Refund), ref(K.Bet, { status: S.Rejected }), false, FailureCode.ReferenceKindInvalid],
     ];
     for (const [t, r, already, code] of cases) {
       const w = wallet('10.00');
@@ -53,7 +53,7 @@ describe('REFUND', () => {
       [{ playerId: 'p2' }, FailureCode.ReferenceMismatch],
       [{ walletId: 'w2' }, FailureCode.ReferenceMismatch],
       [{ roundId: 'r2' }, FailureCode.ReferenceMismatch],
-      [{ money: Money.from('40.00', 'USD') }, FailureCode.CurrencyMismatch],
+      [{ money: Money.from('40.00', 'USD') }, FailureCode.ReferenceMismatch],
     ];
     for (const [o, code] of overs) {
       const t = rev(K.Refund);
@@ -76,13 +76,54 @@ describe('ROLLBACK', () => {
   test('rejects LOSS reference', () => {
     const t = rev(K.Rollback);
     run(wallet('100.00'), t, ref(K.Loss));
-    expect(t.failureCode).toBe(FailureCode.InvalidReferenceKind);
+    expect(t.failureCode).toBe(FailureCode.ReferenceKindInvalid);
   });
   test('negative balance rejected with a code distinct from BET insufficient funds', () => {
     const w = wallet('5.00');
     const t = rev(K.Rollback);
     expect(run(w, t, ref(K.Win)).entry).toBeUndefined();
-    expect([t.status, t.failureCode, w.balance.toString()]).toEqual([S.Rejected, FailureCode.ReversalInsufficientFunds, '5.00']);
-    expect(FailureCode.ReversalInsufficientFunds).not.toBe(FailureCode.InsufficientFunds);
+    expect([t.status, t.failureCode, w.balance.toString()]).toEqual([S.Rejected, FailureCode.ReversalWouldOverdraw, '5.00']);
+    expect(FailureCode.ReversalWouldOverdraw).not.toBe(FailureCode.InsufficientFunds);
+  });
+  test('ROLLBACK of a ROLLBACK is REFERENCE_KIND_INVALID, no balance change', () => {
+    const w = wallet('100.00');
+    const t = rev(K.Rollback);
+    expect(run(w, t, ref(K.Rollback)).entry).toBeUndefined();
+    expect([t.status, t.failureCode, w.balance.toString(), w.version]).toEqual([S.Rejected, FailureCode.ReferenceKindInvalid, '100.00', 3]);
+  });
+  test('ROLLBACK of a REFUND that would overdraw is REVERSAL_WOULD_OVERDRAW', () => {
+    const w = wallet('5.00');
+    const t = rev(K.Rollback);
+    expect(run(w, t, ref(K.Refund)).entry).toBeUndefined();
+    expect([t.status, t.failureCode, w.balance.toString()]).toEqual([S.Rejected, FailureCode.ReversalWouldOverdraw, '5.00']);
+  });
+  test('BET already reversed by any kind cannot be ROLLBACK-ed: REFERENCE_ALREADY_REVERSED', () => {
+    const w = wallet('100.00');
+    const t = rev(K.Rollback);
+    expect(run(w, t, ref(K.Bet), true).entry).toBeUndefined();
+    expect([t.status, t.failureCode, w.balance.toString(), w.version]).toEqual([S.Rejected, FailureCode.ReferenceAlreadyReversed, '100.00', 3]);
+  });
+});
+
+describe('REFUND / ROLLBACK without a reference yet', () => {
+  test.each([K.Refund, K.Rollback])('%s by a non-owner player is WALLET_NOT_FOUND, not PENDING_REFERENCE', (kind) => {
+    const w = wallet('10.00');
+    const t = rev(kind, brl('40.00'), 'p2');
+    expect(run(w, t).entry).toBeUndefined();
+    expect([t.status, t.failureCode, w.balance.toString(), w.version])
+      .toEqual([S.Rejected, FailureCode.WalletNotFound, '10.00', 3]);
+  });
+  test.each([K.Refund, K.Rollback])('%s in another currency is CURRENCY_MISMATCH, not PENDING_REFERENCE', (kind) => {
+    const w = wallet('10.00');
+    const t = rev(kind, Money.from('40.00', 'USD'));
+    expect(run(w, t).entry).toBeUndefined();
+    expect([t.status, t.failureCode, w.balance.toString(), w.version])
+      .toEqual([S.Rejected, FailureCode.CurrencyMismatch, '10.00', 3]);
+  });
+  test.each([K.Refund, K.Rollback])('%s of the owner in the wallet currency stays PENDING_REFERENCE', (kind) => {
+    const w = wallet('10.00');
+    const t = rev(kind);
+    expect(run(w, t).entry).toBeUndefined();
+    expect([t.status, w.version]).toEqual([S.PendingReference, 3]);
   });
 });

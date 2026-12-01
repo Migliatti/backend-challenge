@@ -67,7 +67,7 @@ describe('GET /wallets/:walletId/ledger', () => {
     const w = await newWallet('1.00');
     expect((await get(`/wallets/${w.walletId}/ledger?limit=100000`)).status).toBe(200);
     expect((await get(`/wallets/${w.walletId}/ledger?limit=0`)).status).toBe(400);
-    expect((await get(`/wallets/${w.walletId}/ledger?cursor=garbage`)).body.failureCode).toBe('INVALID_PAYLOAD');
+    expect((await get(`/wallets/${w.walletId}/ledger?cursor=garbage`)).body.failureCode).toBe('VALIDATION_ERROR');
     const nf = await get(`/wallets/${randomUUID()}/ledger`);
     expect(nf).toEqual({ status: 404, body: expect.objectContaining({ failureCode: 'WALLET_NOT_FOUND' }) });
   });

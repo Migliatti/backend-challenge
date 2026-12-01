@@ -32,7 +32,7 @@ describe('applyTransaction WIN', () => {
     expect([t.failureCode, w.version]).toEqual([FailureCode.CurrencyMismatch, 3]);
     const t2 = tx(WagerTransactionKind.Win, brl('1.00'), 'other');
     applyTransaction(w, t2, { at });
-    expect(t2.failureCode).toBe(FailureCode.PlayerWalletMismatch);
+    expect(t2.failureCode).toBe(FailureCode.WalletNotFound);
   });
 });
 
@@ -46,5 +46,58 @@ describe('applyTransaction LOSS', () => {
   test('BET still debits through the dispatcher', () => {
     const w = wallet('50.00');
     expect(applyTransaction(w, tx(WagerTransactionKind.Bet), { at }).entry?.direction).toBe(LedgerDirection.Debit);
+  });
+});
+
+describe('applyTransaction WIN with reference (a BET of the same Round)', () => {
+  type Over = Partial<{ providerId: string; playerId: string; roundId: string; kind: WagerTransactionKind; status: WagerTransactionStatus }>;
+  const bet = (o: Over = {}) =>
+    WagerTransaction.rehydrate({
+      id: 'ref1', providerId: o.providerId ?? 'prov', externalTransactionId: 'x0', idempotencyKey: 'k0', payloadHash: 'h0',
+      walletId: 'w1', playerId: o.playerId ?? 'p1', roundId: o.roundId ?? 'r', gameId: 'g',
+      kind: o.kind ?? WagerTransactionKind.Bet, money: brl('40.00'), createdAt: at,
+      status: o.status ?? WagerTransactionStatus.Processed,
+    });
+  const winWithRef = () =>
+    WagerTransaction.create({
+      id: 't1', providerId: 'prov', externalTransactionId: 'x1', idempotencyKey: 'k', payloadHash: 'h', walletId: 'w1',
+      playerId: 'p1', roundId: 'r', gameId: 'g', kind: WagerTransactionKind.Win, money: brl('60.00'),
+      referenceExternalTransactionId: 'x0', createdAt: at,
+    });
+
+  test('credits once and links a PROCESSED BET of the same Round', () => {
+    const w = wallet('10.00');
+    const t = winWithRef();
+    const { entry } = applyTransaction(w, t, { at, newId: () => 'e1', reference: bet() });
+    expect(entry?.direction).toBe(LedgerDirection.Credit);
+    expect([w.balance.toString(), w.version, t.status, t.referenceTransactionId])
+      .toEqual(['70.00', 4, WagerTransactionStatus.Processed, 'ref1']);
+  });
+  test('missing reference becomes PENDING_REFERENCE without moving the balance', () => {
+    const w = wallet('10.00');
+    const t = winWithRef();
+    expect(applyTransaction(w, t, { at }).entry).toBeUndefined();
+    expect([w.balance.toString(), w.version, t.status]).toEqual(['10.00', 3, WagerTransactionStatus.PendingReference]);
+  });
+  test('reference that is not a BET is REFERENCE_KIND_INVALID', () => {
+    const w = wallet('10.00');
+    const t = winWithRef();
+    applyTransaction(w, t, { at, reference: bet({ kind: WagerTransactionKind.Win }) });
+    expect([t.status, t.failureCode, w.version]).toEqual([WagerTransactionStatus.Rejected, FailureCode.ReferenceKindInvalid, 3]);
+  });
+  test('reference that is not PROCESSED is REFERENCE_KIND_INVALID', () => {
+    const w = wallet('10.00');
+    const t = winWithRef();
+    applyTransaction(w, t, { at, reference: bet({ status: WagerTransactionStatus.Rejected }) });
+    expect([t.status, t.failureCode, w.version]).toEqual([WagerTransactionStatus.Rejected, FailureCode.ReferenceKindInvalid, 3]);
+  });
+  test('reference from another Round, player or provider is REFERENCE_MISMATCH', () => {
+    const overs: Over[] = [{ roundId: 'r2' }, { playerId: 'p2' }, { providerId: 'other' }];
+    for (const o of overs) {
+      const w = wallet('10.00');
+      const t = winWithRef();
+      applyTransaction(w, t, { at, reference: bet(o) });
+      expect([t.status, t.failureCode, w.balance.toString()]).toEqual([WagerTransactionStatus.Rejected, FailureCode.ReferenceMismatch, '10.00']);
+    }
   });
 });

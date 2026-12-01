@@ -71,3 +71,42 @@ test('migrations apply and fully revert against real Postgres', async () => {
   expect(await migrator.getExecutedMigrations()).toHaveLength(0);
   expect((await migrator.getPendingMigrations()).length).toBeGreaterThan(0);
 });
+
+test('failure_code rename migration rewrites stored codes and reverts only the unambiguous renames', async () => {
+  const migrator = orm.getMigrator();
+  await migrator.up();
+  await migrator.down(); // back to before Migration20261202100000_failure_code_names
+  const conn = orm.em.getConnection();
+  const walletId = randomUUID();
+  await conn.execute('insert into wallets (id, player_id, currency, balance_cents, version) values (?, ?, ?, 0, 1)',
+    [walletId, randomUUID(), 'BRL']);
+  const old = ['INTERNAL_ERROR', 'INVALID_REFERENCE_KIND', 'REFERENCE_NOT_PROCESSED', 'REFERENCE_AMOUNT_MISMATCH',
+    'ALREADY_REVERSED', 'REVERSAL_INSUFFICIENT_FUNDS', 'PLAYER_WALLET_MISMATCH'];
+  for (const code of old) {
+    await conn.execute(
+      `insert into wager_transactions (id, provider_id, external_transaction_id, idempotency_key, payload_hash, wallet_id,
+         player_id, round_id, game_id, kind, amount_cents, currency, status, failure_code, created_at)
+       values (?, 'provider-a', ?, ?, 'h', ?, ?, 'round-1', 'game-1', 'BET', 100, 'BRL', 'REJECTED', ?, now())`,
+      [randomUUID(), randomUUID(), randomUUID(), walletId, randomUUID(), code],
+    );
+  }
+  // Sorted in JavaScript so the order does not depend on the database collation.
+  const codes = async () => (await conn.execute<{ failure_code: string }[]>(
+    'select failure_code from wager_transactions where wallet_id = ?', [walletId],
+  )).map((r) => r.failure_code).sort();
+
+  await migrator.up();
+  expect(await codes()).toEqual([
+    'AMOUNT_MISMATCH', 'PERMANENT_PROCESSING_ERROR', 'REFERENCE_ALREADY_REVERSED', 'REFERENCE_KIND_INVALID',
+    'REFERENCE_KIND_INVALID', 'REVERSAL_WOULD_OVERDRAW', 'WALLET_NOT_FOUND',
+  ]);
+
+  // Lossy folds are not reversed: both REFERENCE_NOT_PROCESSED and INVALID_REFERENCE_KIND rows come back as
+  // INVALID_REFERENCE_KIND, and PLAYER_WALLET_MISMATCH rows stay WALLET_NOT_FOUND.
+  await migrator.down();
+  expect(await codes()).toEqual([
+    'ALREADY_REVERSED', 'INTERNAL_ERROR', 'INVALID_REFERENCE_KIND', 'INVALID_REFERENCE_KIND',
+    'REFERENCE_AMOUNT_MISMATCH', 'REVERSAL_INSUFFICIENT_FUNDS', 'WALLET_NOT_FOUND',
+  ]);
+  await migrator.up();
+});

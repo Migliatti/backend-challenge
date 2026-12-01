@@ -131,7 +131,9 @@ export class WagerTransaction {
   }
 
   markPendingReference(): void {
-    this.assertNotTerminal('PENDING_REFERENCE');
+    if (this._status !== WagerTransactionStatus.Pending) {
+      throw new InvalidTransactionStateError(this._status, WagerTransactionStatus.PendingReference);
+    }
     this._status = WagerTransactionStatus.PendingReference;
   }
 
@@ -151,6 +153,16 @@ export class WagerTransaction {
 
   isTerminal(): boolean {
     return TERMINAL.has(this._status);
+  }
+
+  /** LOSS only records the outcome; every other kind moves the wallet balance. */
+  affectsBalance(): boolean {
+    return this.kind !== WagerTransactionKind.Loss;
+  }
+
+  /** REFUND and ROLLBACK must point at the transaction they reverse. */
+  requiresReference(): boolean {
+    return this.kind === WagerTransactionKind.Refund || this.kind === WagerTransactionKind.Rollback;
   }
 
   matchesPayload(payloadHash: string): boolean {

@@ -30,6 +30,8 @@ export interface AppConfig {
   logLevel: LogLevelName;
   /** Identifies this process in every log line. Defaults to a fresh id per boot. */
   instanceId: string;
+  /** Max wait, in ms, for the wallet row lock before the request fails as a transient 503. Default 5000 lives in loadConfig only. */
+  wagerLockTimeoutMs: number;
 }
 
 /** Thrown at boot when the environment does not describe a usable process. Lists every problem. */
@@ -118,6 +120,7 @@ export function loadConfig(env: Env = process.env): AppConfig {
     pendingReferencePollMs: integer('PENDING_REFERENCE_POLL_MS', 1000, 0),
     logLevel: logLevel ?? 'info',
     instanceId: rawInstanceId,
+    wagerLockTimeoutMs: integer('WAGER_LOCK_TIMEOUT_MS', 5000, 1),
   };
 
   if (problems.length > 0) throw new ConfigError(problems);
