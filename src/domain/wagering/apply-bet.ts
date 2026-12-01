@@ -20,7 +20,7 @@ export function applyBet(
   };
   if (tx.playerId !== wallet.playerId) return reject(FailureCode.WalletNotFound);
   if (tx.money.currency !== wallet.currency) return reject(FailureCode.CurrencyMismatch);
-  if (wallet.balance.lessThan(tx.money)) return reject(FailureCode.InsufficientFunds);
+  if (wallet.balance.isLessThan(tx.money)) return reject(FailureCode.InsufficientFunds);
 
   const { before, after } = wallet.applyMovement(LedgerDirection.Debit, tx.money, opts.at);
   const entry = WalletLedgerEntry.create({
