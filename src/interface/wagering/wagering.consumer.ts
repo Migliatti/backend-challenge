@@ -3,13 +3,15 @@ import {
   SendMessageCommand, type Message, type SQSClient,
 } from '@aws-sdk/client-sqs';
 import { FailureCode, OutcomeClass, WageringError } from '../../domain/wagering/failure-code';
+import type { WagerTransaction } from '../../domain/wallet/wager-transaction';
+import type { InboxReceipt } from '../../application/wagering/wager-submission';
 import { parseTransaction } from './wagering.parse';
 import { log } from '../../infrastructure/observability/logger';
 import { metrics } from '../../infrastructure/observability/metrics';
 import { correlationIdFrom, runWithLogContext, setLogContext } from '../../infrastructure/observability/correlation';
 import { levelFor, type ErrorClass } from '../../infrastructure/observability/error-class';
 import type { WageringRepository } from '../../infrastructure/wagering/wagering.repository';
-import { failureCodeOf, recordError, recordOutcome } from '../../infrastructure/wagering/wagering.outcome';
+import { failureCodeOf, recordError } from '../../infrastructure/wagering/wagering.outcome';
 
 export const CONSUMER_NAME = 'wager-transactions';
 
@@ -49,6 +51,8 @@ export function dispositionFor(err: unknown): Disposition {
  * Consumes `WagerTransactionRequested` messages through the same use case as
  * HTTP (`parseTransaction` + `WageringRepository.submitTransaction`). The inbox row is
  * written inside that SQL transaction; the message is deleted only after commit.
+ * The adapter maps the outcome to a queue disposition; the submission's metrics and log come from the
+ * use case's observer, and a message that fails to parse is recorded here.
  */
 export class WagerTransactionConsumer {
   private readonly waitTimeSeconds: number;
@@ -118,22 +122,29 @@ export class WagerTransactionConsumer {
     }
   }
 
-  private async handle(m: Message, queue: string, dlq: string): Promise<void> {
-    let disposition: Disposition = 'ack';
-    let reason: DeliveryReason | 'NONE' = 'NONE';
+  /** Parses and submits one message. Resolves to the error it ended with, or to undefined when it resolved. */
+  private async submit(m: Message): Promise<{ error: unknown } | undefined> {
+    let parsed: { tx: WagerTransaction; inbox: InboxReceipt };
     try {
-      const envelope = parseEnvelope(m.Body);
-      const key = envelope.data?.idempotencyKey;
-      const tx = parseTransaction(typeof key === 'string' ? key : undefined, envelope.data);
-      setLogContext({ walletId: tx.walletId, providerId: tx.providerId });
-      const started = performance.now();
-      const r = await this.repo.submitTransaction(tx, new Date(), { consumerName: CONSUMER_NAME, messageId: envelope.messageId });
-      recordOutcome(r, tx, { channel: 'sqs' }, started);
-    } catch (err) {
-      recordError(err, { channel: 'sqs' });
-      disposition = dispositionFor(err);
-      reason = err instanceof SyntaxError ? 'MALFORMED_JSON' : failureCodeOf(err);
+      parsed = parseMessage(m.Body);
+      setLogContext({ walletId: parsed.tx.walletId, providerId: parsed.tx.providerId });
+    } catch (error) {
+      // Never reaches the use case, so nothing else records it.
+      recordError(error, { channel: 'sqs' });
+      return { error };
     }
+    try {
+      await this.repo.submitTransaction(parsed.tx, new Date(), parsed.inbox);
+      return undefined;
+    } catch (error) {
+      return { error }; // recorded by the use case's observer
+    }
+  }
+
+  private async handle(m: Message, queue: string, dlq: string): Promise<void> {
+    const failed = await this.submit(m);
+    let disposition: Disposition = failed ? dispositionFor(failed.error) : 'ack';
+    const reason: DeliveryReason | 'NONE' = failed ? reasonOf(failed.error) : 'NONE';
 
     const attempt = Number(m.Attributes?.ApproximateReceiveCount ?? 1);
     if (disposition === 'retry' && attempt >= this.maxAttempts) disposition = 'dlq';
@@ -160,6 +171,19 @@ export class WagerTransactionConsumer {
     }
     await this.sqs.send(new DeleteMessageCommand({ QueueUrl: queue, ReceiptHandle: m.ReceiptHandle! }));
   }
+}
+
+/** Why a failed message is retried or DLQ'd: its body is not JSON, or the failure code of the error. */
+function reasonOf(err: unknown): DeliveryReason {
+  return err instanceof SyntaxError ? 'MALFORMED_JSON' : failureCodeOf(err);
+}
+
+/** The transaction and inbox key of a message; throws for an envelope or payload that is not valid. */
+function parseMessage(body: string | undefined): { tx: WagerTransaction; inbox: InboxReceipt } {
+  const envelope = parseEnvelope(body);
+  const key = envelope.data?.idempotencyKey;
+  const tx = parseTransaction(typeof key === 'string' ? key : undefined, envelope.data);
+  return { tx, inbox: { consumerName: CONSUMER_NAME, messageId: envelope.messageId } };
 }
 
 interface Envelope {
