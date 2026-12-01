@@ -27,6 +27,20 @@ export enum FailureCode {
   InsufficientFunds = 'INSUFFICIENT_FUNDS',
   CurrencyMismatch = 'CURRENCY_MISMATCH',
   PlayerWalletMismatch = 'PLAYER_WALLET_MISMATCH',
+  /** REFUND/ROLLBACK reference differs in provider, player, wallet or round. */
+  ReferenceMismatch = 'REFERENCE_MISMATCH',
+  /** REFUND must reference a BET; ROLLBACK a BET, WIN or REFUND. */
+  InvalidReferenceKind = 'INVALID_REFERENCE_KIND',
+  /** The referenced transaction is not PROCESSED (e.g. it was REJECTED). */
+  ReferenceNotProcessed = 'REFERENCE_NOT_PROCESSED',
+  /** Reversal amount differs from the reference (partial reversal is out of scope). */
+  ReferenceAmountMismatch = 'REFERENCE_AMOUNT_MISMATCH',
+  /** The reference was already reversed by the same kind of operation. */
+  AlreadyReversed = 'ALREADY_REVERSED',
+  /** A reversal would leave the wallet negative (distinct from BET's INSUFFICIENT_FUNDS). */
+  ReversalInsufficientFunds = 'REVERSAL_INSUFFICIENT_FUNDS',
+  /** The reversal's reference never arrived within the PENDING_REFERENCE retry limit/TTL. */
+  ReferenceNotFound = 'REFERENCE_NOT_FOUND',
   // TRANSIENT_FAILURE
   TransientFailure = 'TRANSIENT_FAILURE',
   // PERMANENT_FAILURE
@@ -65,6 +79,13 @@ export const OUTCOME_BY_FAILURE_CODE: Readonly<Record<FailureCode, OutcomeClass>
   [FailureCode.InsufficientFunds]: OutcomeClass.BusinessRejection,
   [FailureCode.CurrencyMismatch]: OutcomeClass.BusinessRejection,
   [FailureCode.PlayerWalletMismatch]: OutcomeClass.BusinessRejection,
+  [FailureCode.ReferenceMismatch]: OutcomeClass.BusinessRejection,
+  [FailureCode.InvalidReferenceKind]: OutcomeClass.BusinessRejection,
+  [FailureCode.ReferenceNotProcessed]: OutcomeClass.BusinessRejection,
+  [FailureCode.ReferenceAmountMismatch]: OutcomeClass.BusinessRejection,
+  [FailureCode.AlreadyReversed]: OutcomeClass.BusinessRejection,
+  [FailureCode.ReversalInsufficientFunds]: OutcomeClass.BusinessRejection,
+  [FailureCode.ReferenceNotFound]: OutcomeClass.BusinessRejection,
   [FailureCode.TransientFailure]: OutcomeClass.TransientFailure,
   [FailureCode.InternalError]: OutcomeClass.PermanentFailure,
 });

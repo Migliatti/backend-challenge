@@ -7,6 +7,7 @@ import { applyTransaction } from '../domain/wagering/apply-transaction';
 import { FailureCode, WageringError } from '../domain/wagering/failure-code';
 import { eventsForTransaction } from '../domain/events/integration-event';
 import { enqueueOutbox } from '../outbox/outbox.publisher';
+import { schedulePendingReference } from './pending-reference.reprocessor';
 
 export interface SubmissionResult {
   transactionId: string;
@@ -70,11 +71,15 @@ export class WageringRepository {
       );
       if (inserted.length === 0) return undefined; // duplicate: resolved below, outside this tx
 
-      const { entry } = applyTransaction(wallet, tx, { at: now });
+      const reversal = await this.loadReference(run, tx);
+      const { entry } = applyTransaction(wallet, tx, { at: now, ...reversal });
       await run(
-        `update wager_transactions set status = ?, failure_code = ?, processed_at = ?, result_balance_cents = ? where id = ?`,
-        [tx.status, tx.failureCode ?? null, tx.processedAt ?? null, toCents(wallet.balance), tx.id],
+        `update wager_transactions set status = ?, failure_code = ?, processed_at = ?, result_balance_cents = ?,
+           reference_transaction_id = ? where id = ?`,
+        [tx.status, tx.failureCode ?? null, tx.processedAt ?? null, toCents(wallet.balance),
+          tx.referenceTransactionId ?? null, tx.id],
       );
+      await schedulePendingReference(run, tx, now);
       if (entry) {
         await run(
           `insert into wallet_ledger_entries (id, wallet_id, transaction_id, direction, amount_cents, currency,
@@ -96,6 +101,37 @@ export class WageringRepository {
       } satisfies SubmissionResult;
     });
     return fresh ?? this.resolveDuplicate(tx);
+  }
+
+  /**
+   * REFUND/ROLLBACK: resolves the reference by (providerId, referenceExternalTransactionId)
+   * and whether it was already reversed by the same kind. Runs under the wallet lock,
+   * which serializes reversals of the same wallet; the partial unique index
+   * wager_transactions_reversal_once_uq is the database-level guarantee.
+   */
+  private async loadReference(
+    run: (q: string, p: unknown[]) => Promise<Record<string, any>[]>,
+    tx: WagerTransaction,
+  ): Promise<{ reference?: WagerTransaction; alreadyReversed?: boolean }> {
+    if (!tx.referenceExternalTransactionId) return {};
+    const [r] = await run(
+      `select * from wager_transactions where provider_id = ? and external_transaction_id = ?`,
+      [tx.providerId, tx.referenceExternalTransactionId],
+    );
+    if (!r) return {};
+    const currency = String(r.currency).trim();
+    const reference = WagerTransaction.rehydrate({
+      id: r.id, providerId: r.provider_id, externalTransactionId: r.external_transaction_id,
+      idempotencyKey: r.idempotency_key, payloadHash: r.payload_hash, walletId: r.wallet_id, playerId: r.player_id,
+      roundId: r.round_id, gameId: r.game_id, kind: r.kind, money: fromCents(r.amount_cents, currency),
+      referenceExternalTransactionId: r.reference_external_transaction_id ?? undefined,
+      createdAt: new Date(r.created_at), status: r.status,
+    });
+    const prior = await run(
+      `select 1 from wager_transactions where reference_transaction_id = ? and kind = ? and status = 'PROCESSED' limit 1`,
+      [reference.id, tx.kind],
+    );
+    return { reference, alreadyReversed: prior.length > 0 };
   }
 
   private async resolveDuplicate(tx: WagerTransaction): Promise<SubmissionResult> {

@@ -12,6 +12,7 @@ import { WageringController } from './wagering/wagering.controller';
 import { WageringRepository } from './wagering/wagering.repository';
 import { OutboxWorker } from './outbox/outbox.worker';
 import { WagerConsumerWorker } from './wagering/wagering.consumer.worker';
+import { PendingReferenceWorker } from './wagering/pending-reference.reprocessor';
 import { QueriesController } from './queries/queries.controller';
 import { QueriesRepository } from './queries/queries.repository';
 import { APP_CONFIG } from './tokens';
@@ -29,6 +30,7 @@ class AppModule {
         WageringRepository,
         OutboxWorker,
         WagerConsumerWorker,
+        PendingReferenceWorker,
         QueriesRepository,
         {
           provide: SQSClient,

@@ -4,11 +4,11 @@
 
 **Blocked by:** 06
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] `referenceExternalTransactionId` obrigatório
-- [ ] Referência deve ter mesmo provider, player, wallet, moeda e rodada
-- [ ] Valor igual ao da referência; reversão parcial rejeitada
-- [ ] Cada referência revertida no máximo uma vez por tipo (garantido no banco)
-- [ ] Reversão que deixaria saldo negativo → REJECTED com `failureCode` distinto de saldo insuficiente em BET
-- [ ] Conflito de moeda testado
+- [x] `referenceExternalTransactionId` obrigatório
+- [x] Referência deve ter mesmo provider, player, wallet, moeda e rodada
+- [x] Valor igual ao da referência; reversão parcial rejeitada
+- [x] Cada referência revertida no máximo uma vez por tipo (garantido no banco)
+- [x] Reversão que deixaria saldo negativo → REJECTED com `failureCode` distinto de saldo insuficiente em BET
+- [x] Conflito de moeda testado

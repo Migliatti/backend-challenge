@@ -134,6 +134,32 @@ export class WagerTransactionRejected extends IntegrationEvent<WagerTransactionR
   }
 }
 
+export interface WagerTransactionPendingReferenceData {
+  transactionId: string;
+  providerId: string;
+  externalTransactionId: string;
+  referenceExternalTransactionId: string;
+  walletId: string;
+  playerId: string;
+  kind: string;
+  money: MoneyProps;
+}
+
+export class WagerTransactionPendingReference extends IntegrationEvent<WagerTransactionPendingReferenceData> {
+  readonly eventType = 'WagerTransactionPendingReference' as const;
+  readonly version = 1 as const;
+
+  static from(tx: WagerTransaction, ctx: EventContext): WagerTransactionPendingReference {
+    return new WagerTransactionPendingReference(
+      base(tx.id, tx.id, ctx, {
+        transactionId: tx.id, providerId: tx.providerId, externalTransactionId: tx.externalTransactionId,
+        referenceExternalTransactionId: String(tx.referenceExternalTransactionId), walletId: tx.walletId,
+        playerId: tx.playerId, kind: tx.kind, money: props(tx.money),
+      }),
+    );
+  }
+}
+
 export interface WalletBalanceChangedData {
   walletId: string;
   transactionId: string;
@@ -161,7 +187,7 @@ export class WalletBalanceChanged extends IntegrationEvent<WalletBalanceChangedD
 
 /**
  * Events for a terminal transaction: Processed (+ WalletBalanceChanged only when
- * a ledger entry moved the balance), or Rejected. Other statuses emit nothing here.
+ * a ledger entry moved the balance), Rejected, or PendingReference. PENDING emits nothing.
  */
 export function eventsForTransaction(
   tx: WagerTransaction,
@@ -170,6 +196,7 @@ export function eventsForTransaction(
   ctx: EventContext,
 ): IntegrationEvent<unknown>[] {
   if (tx.status === WagerTransactionStatus.Rejected) return [WagerTransactionRejected.from(tx, ctx)];
+  if (tx.status === WagerTransactionStatus.PendingReference) return [WagerTransactionPendingReference.from(tx, ctx)];
   if (tx.status !== WagerTransactionStatus.Processed) return [];
   const events: IntegrationEvent<unknown>[] = [WagerTransactionProcessed.from(tx, wallet, ctx)];
   if (entry && !entry.balanceBefore.equals(entry.balanceAfter)) events.push(WalletBalanceChanged.from(wallet, entry, ctx));
