@@ -103,7 +103,7 @@ describe('POST /wagering/transactions (REFUND/ROLLBACK)', () => {
          player_id, round_id, game_id, kind, amount_cents, currency, status, reference_transaction_id, created_at)
        values (?, ?, ?, ?, 'h', ?, ?, ?, ?, 'REFUND', 4000, 'BRL', 'PROCESSED', ?, now())`,
       [randomUUID(), 'provider-a', randomUUID(), randomUUID(), w.walletId, w.playerId, 'round-1', 'game-1',
-        row.reference_transaction_id],
+        row!.reference_transaction_id],
     );
     await expect(dup).rejects.toThrow(/reversal_once/);
   });
