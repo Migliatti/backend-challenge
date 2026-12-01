@@ -1,11 +1,18 @@
 import { randomUUID } from 'node:crypto';
 import type { Wallet } from '../wallet/wallet';
-import { WagerTransactionKind, type WagerTransaction } from '../wallet/wager-transaction';
+import { WagerTransactionKind, WagerTransactionStatus, type WagerTransaction } from '../wallet/wager-transaction';
 import { LedgerDirection, WalletLedgerEntry } from '../wallet/wallet-ledger-entry';
 import { applyBet } from './apply-bet';
 import { FailureCode } from './failure-code';
 
-type Opts = { at: Date; newId?: () => string };
+type Opts = {
+  at: Date;
+  newId?: () => string;
+  /** REFUND/ROLLBACK: the transaction resolved by (providerId, referenceExternalTransactionId). */
+  reference?: WagerTransaction;
+  /** REFUND/ROLLBACK: whether a PROCESSED reversal of the same kind already exists for the reference. */
+  alreadyReversed?: boolean;
+};
 
 /** Dispatches a PENDING transaction to its kind-specific rule. */
 export function applyTransaction(wallet: Wallet, tx: WagerTransaction, opts: Opts): { entry?: WalletLedgerEntry } {
@@ -16,6 +23,9 @@ export function applyTransaction(wallet: Wallet, tx: WagerTransaction, opts: Opt
       return applyWin(wallet, tx, opts);
     case WagerTransactionKind.Loss:
       return applyLoss(wallet, tx, opts);
+    case WagerTransactionKind.Refund:
+    case WagerTransactionKind.Rollback:
+      return applyReversal(wallet, tx, opts);
     default:
       throw new Error(`Unsupported kind: ${tx.kind}`);
   }
@@ -49,4 +59,52 @@ function ownershipViolation(wallet: Wallet, tx: WagerTransaction): FailureCode |
   if (tx.playerId !== wallet.playerId) return FailureCode.PlayerWalletMismatch;
   if (tx.money.currency !== wallet.currency) return FailureCode.CurrencyMismatch;
   return undefined;
+}
+
+const REVERSIBLE: Record<string, ReadonlySet<WagerTransactionKind>> = {
+  [WagerTransactionKind.Refund]: new Set([WagerTransactionKind.Bet]),
+  [WagerTransactionKind.Rollback]: new Set([WagerTransactionKind.Bet, WagerTransactionKind.Win, WagerTransactionKind.Refund]),
+};
+/** Ledger direction each reversible kind originally applied. */
+const ORIGINAL_DIRECTION: Partial<Record<WagerTransactionKind, LedgerDirection>> = {
+  [WagerTransactionKind.Bet]: LedgerDirection.Debit,
+  [WagerTransactionKind.Win]: LedgerDirection.Credit,
+  [WagerTransactionKind.Refund]: LedgerDirection.Credit,
+};
+
+/**
+ * REFUND / ROLLBACK with the reference present: one entry inverting the
+ * reference's movement. A missing reference becomes PENDING_REFERENCE
+ * (reprocessing is ticket 11).
+ */
+export function applyReversal(wallet: Wallet, tx: WagerTransaction, opts: Opts): { entry?: WalletLedgerEntry } {
+  const ref = opts.reference;
+  if (!ref) {
+    tx.markPendingReference();
+    return {};
+  }
+  const reject = (code: FailureCode) => {
+    tx.reject(code, opts.at);
+    return {};
+  };
+  const own = ownershipViolation(wallet, tx);
+  if (own) return reject(own);
+  if (ref.providerId !== tx.providerId || ref.playerId !== tx.playerId || ref.walletId !== tx.walletId ||
+    ref.roundId !== tx.roundId) return reject(FailureCode.ReferenceMismatch);
+  if (ref.money.currency !== tx.money.currency) return reject(FailureCode.CurrencyMismatch);
+  if (!REVERSIBLE[tx.kind]?.has(ref.kind)) return reject(FailureCode.InvalidReferenceKind);
+  if (ref.status !== WagerTransactionStatus.Processed) return reject(FailureCode.ReferenceNotProcessed);
+  if (!ref.money.equals(tx.money)) return reject(FailureCode.ReferenceAmountMismatch);
+  if (opts.alreadyReversed) return reject(FailureCode.AlreadyReversed);
+
+  const direction = ORIGINAL_DIRECTION[ref.kind] === LedgerDirection.Debit ? LedgerDirection.Credit : LedgerDirection.Debit;
+  if (direction === LedgerDirection.Debit && wallet.balance.lessThan(tx.money))
+    return reject(FailureCode.ReversalInsufficientFunds);
+  const { before, after } = wallet.applyMovement(direction, tx.money, opts.at);
+  const entry = WalletLedgerEntry.create({
+    id: (opts.newId ?? randomUUID)(), walletId: wallet.id, transactionId: tx.id, direction,
+    money: tx.money, balanceBefore: before, balanceAfter: after, createdAt: opts.at,
+  });
+  tx.markProcessed(ref.id, opts.at);
+  return { entry };
 }

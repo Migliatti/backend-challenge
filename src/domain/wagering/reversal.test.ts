@@ -1,0 +1,88 @@
+import { describe, expect, test } from 'bun:test';
+import { Money } from '../money/money';
+import { Wallet } from '../wallet/wallet';
+import { WagerTransaction, WagerTransactionKind as K, WagerTransactionStatus as S } from '../wallet/wager-transaction';
+import { LedgerDirection } from '../wallet/wallet-ledger-entry';
+import { FailureCode } from './failure-code';
+import { applyTransaction } from './apply-transaction';
+
+const brl = (a: string) => Money.from(a, 'BRL');
+const at = new Date('2026-01-01T00:00:00Z');
+const wallet = (bal: string) =>
+  Wallet.rehydrate({ id: 'w1', playerId: 'p1', currency: 'BRL', balance: brl(bal), version: 3, createdAt: at, updatedAt: at });
+type Over = Partial<{ money: Money; playerId: string; walletId: string; roundId: string; providerId: string; status: S }>;
+const ref = (kind: K, o: Over = {}) =>
+  WagerTransaction.rehydrate({
+    id: 'ref1', providerId: o.providerId ?? 'prov', externalTransactionId: 'x0', idempotencyKey: 'k0', payloadHash: 'h0',
+    walletId: o.walletId ?? 'w1', playerId: o.playerId ?? 'p1', roundId: o.roundId ?? 'r', gameId: 'g', kind,
+    money: o.money ?? brl('40.00'), createdAt: at, status: o.status ?? S.Processed,
+  });
+const rev = (kind: K, money = brl('40.00')) =>
+  WagerTransaction.create({
+    id: 't1', providerId: 'prov', externalTransactionId: 'x1', idempotencyKey: 'k', payloadHash: 'h',
+    walletId: 'w1', playerId: 'p1', roundId: 'r', gameId: 'g', kind, money, referenceExternalTransactionId: 'x0',
+    createdAt: at,
+  });
+const run = (w: Wallet, t: WagerTransaction, r?: WagerTransaction, alreadyReversed = false) =>
+  applyTransaction(w, t, { at, newId: () => 'e1', reference: r, alreadyReversed });
+
+describe('REFUND', () => {
+  test('credits a PROCESSED BET and links the reference', () => {
+    const w = wallet('10.00');
+    const t = rev(K.Refund);
+    const { entry } = run(w, t, ref(K.Bet));
+    expect([entry?.direction, w.balance.toString(), t.status, t.referenceTransactionId])
+      .toEqual([LedgerDirection.Credit, '50.00', S.Processed, 'ref1']);
+  });
+  test('rejects non-BET reference, partial amount, already reversed, and unprocessed reference', () => {
+    const cases: [WagerTransaction, WagerTransaction, boolean, FailureCode][] = [
+      [rev(K.Refund), ref(K.Win), false, FailureCode.InvalidReferenceKind],
+      [rev(K.Refund, brl('10.00')), ref(K.Bet), false, FailureCode.ReferenceAmountMismatch],
+      [rev(K.Refund), ref(K.Bet), true, FailureCode.AlreadyReversed],
+      [rev(K.Refund), ref(K.Bet, { status: S.Rejected }), false, FailureCode.ReferenceNotProcessed],
+    ];
+    for (const [t, r, already, code] of cases) {
+      const w = wallet('10.00');
+      expect(run(w, t, r, already).entry).toBeUndefined();
+      expect([t.status, t.failureCode, w.version]).toEqual([S.Rejected, code, 3]);
+    }
+  });
+  test('rejects reference from another provider/player/wallet/round and currency conflict', () => {
+    const overs: [Over, FailureCode][] = [
+      [{ providerId: 'other' }, FailureCode.ReferenceMismatch],
+      [{ playerId: 'p2' }, FailureCode.ReferenceMismatch],
+      [{ walletId: 'w2' }, FailureCode.ReferenceMismatch],
+      [{ roundId: 'r2' }, FailureCode.ReferenceMismatch],
+      [{ money: Money.from('40.00', 'USD') }, FailureCode.CurrencyMismatch],
+    ];
+    for (const [o, code] of overs) {
+      const t = rev(K.Refund);
+      run(wallet('10.00'), t, ref(K.Bet, o));
+      expect(t.failureCode).toBe(code);
+    }
+  });
+});
+
+describe('ROLLBACK', () => {
+  test('inverts BET (credit), WIN and REFUND (debit)', () => {
+    for (const [k, dir, bal] of [[K.Bet, LedgerDirection.Credit, '140.00'], [K.Win, LedgerDirection.Debit, '60.00'],
+      [K.Refund, LedgerDirection.Debit, '60.00']] as const) {
+      const w = wallet('100.00');
+      const t = rev(K.Rollback);
+      expect(run(w, t, ref(k)).entry?.direction).toBe(dir);
+      expect([w.balance.toString(), t.status]).toEqual([bal, S.Processed]);
+    }
+  });
+  test('rejects LOSS reference', () => {
+    const t = rev(K.Rollback);
+    run(wallet('100.00'), t, ref(K.Loss));
+    expect(t.failureCode).toBe(FailureCode.InvalidReferenceKind);
+  });
+  test('negative balance rejected with a code distinct from BET insufficient funds', () => {
+    const w = wallet('5.00');
+    const t = rev(K.Rollback);
+    expect(run(w, t, ref(K.Win)).entry).toBeUndefined();
+    expect([t.status, t.failureCode, w.balance.toString()]).toEqual([S.Rejected, FailureCode.ReversalInsufficientFunds, '5.00']);
+    expect(FailureCode.ReversalInsufficientFunds).not.toBe(FailureCode.InsufficientFunds);
+  });
+});
