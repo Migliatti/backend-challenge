@@ -1,16 +1,25 @@
 import 'reflect-metadata';
+import { randomUUID } from 'node:crypto';
 import type { INestApplication } from '@nestjs/common';
 import { createApp } from '../src/app.factory';
 import { loadConfig, type AppConfig } from '../src/config';
+import { ensureInfra } from './infra';
 
 /**
  * Integration harness: talks to the real Postgres and LocalStack started by
- * `docker compose up -d postgres localstack`. Connection details come from the
- * same env vars as the app (see .env.example), so ports are configurable.
+ * `bun run test:int` (docker compose). Connection details come from the same
+ * env vars as the app (see .env.example), so ports are configurable.
+ *
+ * Rule: integration tests never assume a clean database (the ledger is
+ * append-only and cannot be truncated). Create your own rows with unique IDs
+ * (e.g. `createTestWallet`) and filter every assertion by those IDs.
  */
 export function testConfig(): AppConfig {
   return { ...loadConfig(), sqsReadyTimeoutMs: 1500 };
 }
+
+// Fail fast with a clear hint when containers are not running.
+await ensureInfra(testConfig());
 
 export interface RunningApp {
   url: string;
@@ -22,4 +31,34 @@ export async function startApp(config: AppConfig): Promise<RunningApp> {
   await app.listen(0, '127.0.0.1');
   const url = await app.getUrl();
   return { url: url.replace('[::1]', '127.0.0.1'), close: () => app.close() };
+}
+
+export interface TestWallet {
+  walletId: string;
+  playerId: string;
+  currency: string;
+}
+
+/** Creates a wallet through the API for a fresh, unique playerId. */
+export async function createTestWallet(
+  app: RunningApp,
+  opts: { amount?: string; currency?: string; playerId?: string } = {},
+): Promise<TestWallet> {
+  const playerId = opts.playerId ?? randomUUID();
+  const currency = opts.currency ?? 'BRL';
+  const res = await fetch(`${app.url}/wallets`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ playerId, initialBalance: { amount: opts.amount ?? '100.00', currency } }),
+  });
+  if (res.status !== 201) throw new Error(`createTestWallet failed: ${res.status} ${await res.text()}`);
+  const { id } = (await res.json()) as { id: string };
+  return { walletId: id, playerId, currency };
+}
+
+/** Returns a URL for the same server with a different database name. */
+export function withDatabase(databaseUrl: string, name: string): string {
+  const u = new URL(databaseUrl);
+  u.pathname = `/${name}`;
+  return u.toString();
 }

@@ -1,16 +1,24 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test';
+import { randomUUID } from 'node:crypto';
 import { MikroORM } from '@mikro-orm/postgresql';
 import { ormConfig } from '../src/database/mikro-orm.config';
-import { testConfig } from './harness';
+import { testConfig, withDatabase } from './harness';
 
+// Runs against a throwaway database so down/up never touches the schema the
+// other integration files use.
+const dbName = `migrations_test_${randomUUID().replace(/-/g, '')}`;
+let admin: MikroORM;
 let orm: MikroORM;
 
 beforeAll(async () => {
-  orm = await MikroORM.init({ ...ormConfig(testConfig().databaseUrl), connect: true });
+  admin = await MikroORM.init({ ...ormConfig(testConfig().databaseUrl), connect: true });
+  await admin.em.getConnection().execute(`create database "${dbName}"`);
+  orm = await MikroORM.init({ ...ormConfig(withDatabase(testConfig().databaseUrl, dbName)), connect: true });
 });
 afterAll(async () => {
-  await orm?.getMigrator().up();
   await orm?.close(true);
+  await admin?.em.getConnection().execute(`drop database if exists "${dbName}" with (force)`);
+  await admin?.close(true);
 });
 
 test('migrations apply and fully revert against real Postgres', async () => {

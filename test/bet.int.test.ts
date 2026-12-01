@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import { MikroORM } from '@mikro-orm/postgresql';
 import { ormConfig } from '../src/database/mikro-orm.config';
-import { startApp, testConfig, type RunningApp } from './harness';
+import { createTestWallet, startApp, testConfig, type RunningApp } from './harness';
 
 let app: RunningApp;
 let orm: MikroORM;
@@ -19,16 +19,7 @@ afterAll(async () => {
 
 const sql = (q: string, params: unknown[] = []) => orm.em.getConnection().execute(q, params);
 
-async function newWallet(amount = '100.00') {
-  const playerId = randomUUID();
-  const res = await fetch(`${app.url}/wallets`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ playerId, initialBalance: { amount, currency: 'BRL' } }),
-  });
-  const { id } = await res.json();
-  return { walletId: id as string, playerId };
-}
+const newWallet = (amount = '100.00') => createTestWallet(app, { amount });
 
 function betBody(w: { walletId: string; playerId: string }, amount: string, ext = randomUUID()) {
   return {

@@ -4,11 +4,11 @@
 
 **Blocked by:** 01
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Scripts `test:unit` (só `src/**/*.test.ts`, sem infra) e `test:int` (sobe `postgres` + `localstack` via compose com `--wait`, roda `test/`, derruba com `down -v` mesmo em falha); `test` roda os dois
-- [ ] Sem containers, os testes de integração falham com mensagem clara ("rode `bun run test:int`"), não com `ECONNREFUSED` cru
-- [ ] `migrations.int.test.ts` usa um database próprio (criado e removido pelo teste), sem tocar o schema usado pelos outros arquivos
-- [ ] Testes de integração não dependem de banco limpo: helper no harness para criar wallet de teste com IDs únicos, e asserções filtram pelos próprios IDs (nada de contar linhas globais). Documentar a regra no README, pois o ledger é append-only e não pode ser truncado
-- [ ] Workflow GitHub Actions (`.github/workflows/ci.yml`): instala Bun, `bun install --frozen-lockfile`, typecheck, `test:unit`, `test:int` contra Postgres e LocalStack
-- [ ] README atualizado com os comandos de teste
+- [x] Scripts `test:unit` (só `src/**/*.test.ts`, sem infra) e `test:int` (sobe `postgres` + `localstack` via compose com `--wait`, roda `test/`, derruba com `down -v` mesmo em falha); `test` roda os dois
+- [x] Sem containers, os testes de integração falham com mensagem clara ("rode `bun run test:int`"), não com `ECONNREFUSED` cru
+- [x] `migrations.int.test.ts` usa um database próprio (criado e removido pelo teste), sem tocar o schema usado pelos outros arquivos
+- [x] Testes de integração não dependem de banco limpo: helper no harness para criar wallet de teste com IDs únicos, e asserções filtram pelos próprios IDs (nada de contar linhas globais). Documentar a regra no README, pois o ledger é append-only e não pode ser truncado
+- [x] Workflow GitHub Actions (`.github/workflows/ci.yml`): instala Bun, `bun install --frozen-lockfile`, typecheck, `test:unit`, `test:int` contra Postgres e LocalStack
+- [x] README atualizado com os comandos de teste

@@ -770,8 +770,13 @@ bun run migration:create <nome>
 Testes (integração contra containers reais, sem mocks):
 
 ```bash
-POSTGRES_PORT=15432 LOCALSTACK_PORT=14566 docker compose -p test up -d postgres localstack --wait
-POSTGRES_PORT=15432 LOCALSTACK_PORT=14566 bun test
 bun run typecheck
-docker compose -p test down -v
+bun run test:unit   # só src/**/*.test.ts, sem containers
+bun run test:int    # sobe postgres + localstack (compose --wait), roda test/, derruba com down -v mesmo em falha
+bun test            # = test:unit && test:int  (use `bun run test`)
+# stacks paralelas: COMPOSE_PROJECT_NAME=x POSTGRES_PORT=15445 LOCALSTACK_PORT=14579 bun run test:int
 ```
+
+Sem containers, os testes de integração falham logo com uma mensagem pedindo `bun run test:int`. O CI (`.github/workflows/ci.yml`) roda typecheck, `test:unit` e `test:int` a cada push.
+
+**Regra dos testes de integração:** o ledger é append-only e não pode ser truncado, então os testes **não dependem de banco limpo** nem de ordem. Cada teste cria seus próprios dados com IDs únicos (`createTestWallet` em `test/harness.ts`) e toda asserção filtra pelos próprios IDs — nunca contar linhas globais. Testes que precisam de um schema próprio (ex.: `migrations.int.test.ts`) criam e removem um database descartável.
