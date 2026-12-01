@@ -4,9 +4,9 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Rejeita NaN, Infinity, notação científica, string vazia, >2 casas, negativos em contratos de entrada
-- [ ] Operações entre moedas diferentes lançam erro de domínio
-- [ ] Toda operação retorna nova instância
-- [ ] Testes de unidade de operações, escala e entradas inválidas
+- [x] Rejeita NaN, Infinity, notação científica, string vazia, >2 casas, negativos em contratos de entrada
+- [x] Operações entre moedas diferentes lançam erro de domínio
+- [x] Toda operação retorna nova instância
+- [x] Testes de unidade de operações, escala e entradas inválidas
