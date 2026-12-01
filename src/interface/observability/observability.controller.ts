@@ -47,9 +47,9 @@ export class ObservabilityController {
     const calculated = BigInt(row.calc);
     const consistent = stored === calculated;
     const checkedEntries = Number(row.n);
-    metrics.inc('reconciliations_total');
+    metrics.walletReconciliations.inc();
     if (!consistent) {
-      metrics.inc('reconciliation_divergences_total');
+      metrics.walletReconciliationDivergence.inc();
       log('error', 'reconciliation.divergence', { walletId, consistent, checkedEntries });
     }
     return {

@@ -33,6 +33,15 @@ export async function schedulePendingReference(run: Run, tx: WagerTransaction, n
 export class PendingReferenceRepository implements PendingReferenceStore {
   constructor(private readonly orm: MikroORM) {}
 
+  /** Counts the PENDING_REFERENCE transactions, for the pending-reference gauge. */
+  async sampleBacklog(): Promise<void> {
+    const [row] = await this.orm.em.getConnection().execute(
+      'select count(*) as pending from wager_transactions where status = ?',
+      [WagerTransactionStatus.PendingReference],
+    );
+    metrics.pendingReferenceTransactions.set(Number(row?.pending ?? 0));
+  }
+
   async findDue(now: Date, limit: number): Promise<{ id: string; walletId: string }[]> {
     const rows = (await this.orm.em.getConnection().execute(
       `select id, wallet_id from wager_transactions
@@ -55,6 +64,7 @@ export class PendingReferenceRepository implements PendingReferenceStore {
         [candidate.id, WagerTransactionStatus.PendingReference, now],
       )) as unknown as WagerTransactionRow[];
       if (!wallet || !row) return; // already handled by another instance, or no longer due
+      metrics.pendingReferenceAttempts.inc();
 
       const transaction = rehydrateTransaction(row);
       await handle({
@@ -63,15 +73,22 @@ export class PendingReferenceRepository implements PendingReferenceStore {
         pendingAttempts: Number(row.pending_attempts),
         reversal: await loadReference(run, transaction),
         missedLookup: async (attempts, retryAt) => {
-          metrics.inc('pending_reference_retries_total');
           if (retryAt) {
             await run('update wager_transactions set pending_attempts = ?, next_attempt_at = ? where id = ?',
               [attempts, retryAt, candidate.id]);
+          } else {
+            metrics.pendingReferenceExpired.inc();
           }
         },
         complete: async (entry, events) => {
           await persistOutcome(run, transaction, wallet, entry);
           await enqueueOutbox(run, events);
+          metrics.wagerTransactions.inc({
+            channel: 'worker',
+            kind: transaction.kind,
+            status: transaction.status,
+            failure_code: transaction.failureCode ?? '',
+          });
         },
       });
     });
