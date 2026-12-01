@@ -11,6 +11,7 @@ import {
   exec, loadReference, lockWallet, persistOutcome, rehydrateTransaction, setLockTimeout, type Run, type WagerTransactionRow,
 } from './wager-persistence';
 import { classifyInfraError } from './infra-error';
+import { isLockConflict } from '../database/sqlstate';
 
 /**
  * Postgres adapter of the reprocessor's store: lease of due rows (with a fresh lease token per claim),
@@ -94,6 +95,9 @@ export class PendingReferenceRepository implements PendingReferenceStore {
         });
       });
     } catch (error) {
+      // Same lock-conflict count as the submission path (WageringController.recordError), so the metric means
+      // one thing whichever channel waited for the wallet lock.
+      if (isLockConflict(error)) metrics.walletLockTimeouts.inc();
       if (this.isTransient(error)) metrics.pendingReferenceTransientErrors.inc();
       throw error;
     }
