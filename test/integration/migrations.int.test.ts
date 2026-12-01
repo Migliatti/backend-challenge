@@ -75,6 +75,8 @@ test('migrations apply and fully revert against real Postgres', async () => {
 test('failure_code rename migration rewrites stored codes and reverts only the unambiguous renames', async () => {
   const migrator = orm.getMigrator();
   await migrator.up();
+  await migrator.down(); // Migration20261204100000_pending_reference_lease_token
+  await migrator.down(); // Migration20261203100000_pending_reference_schedule
   await migrator.down(); // back to before Migration20261202100000_failure_code_names
   const conn = orm.em.getConnection();
   const walletId = randomUUID();
@@ -103,7 +105,9 @@ test('failure_code rename migration rewrites stored codes and reverts only the u
 
   // Lossy folds are not reversed: both REFERENCE_NOT_PROCESSED and INVALID_REFERENCE_KIND rows come back as
   // INVALID_REFERENCE_KIND, and PLAYER_WALLET_MISMATCH rows stay WALLET_NOT_FOUND.
-  await migrator.down();
+  await migrator.down(); // Migration20261204100000_pending_reference_lease_token
+  await migrator.down(); // Migration20261203100000_pending_reference_schedule
+  await migrator.down(); // Migration20261202100000_failure_code_names
   expect(await codes()).toEqual([
     'ALREADY_REVERSED', 'INTERNAL_ERROR', 'INVALID_REFERENCE_KIND', 'INVALID_REFERENCE_KIND',
     'REFERENCE_AMOUNT_MISMATCH', 'REVERSAL_INSUFFICIENT_FUNDS', 'WALLET_NOT_FOUND',

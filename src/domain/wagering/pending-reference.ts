@@ -1,31 +1,51 @@
 /**
- * Retry policy for PENDING_REFERENCE reversals (README 7.1).
+ * Retry policy for PENDING_REFERENCE transactions (README 7.1).
  *
- * Exponential backoff 1s, 2s, 4s ... capped at 60s, at most 12 attempts and a
- * 15 min TTL from the transaction's creation, whichever comes first. Rationale:
- * out-of-order delivery between a BET and its REFUND/ROLLBACK is normally a
- * matter of seconds (queue reordering, provider retries); 12 attempts cover
- * ~6.5 min of backoff and the TTL bounds how long the provider waits for a
- * terminal answer. After that the reference is treated as non-existent and the
- * reversal is REJECTED with REFERENCE_NOT_FOUND (the provider may resend).
+ * After `n` failed lookups of the reference, the next lookup comes `baseDelayMs * factor^n` later,
+ * capped at `maxDelayMs`. A transaction gives up after `maxAttempts` failed lookups or once `ttlMs`
+ * has elapsed since it became pending, whichever comes first. `reference_attempts` counts the worker's
+ * failed lookups; the submission that found the reference missing is not one of them.
+ *
+ * Every limit is configurable per environment (PENDING_REFERENCE_* in src/config.ts). The defaults
+ * come from out-of-order delivery between a BET and its REFUND/ROLLBACK, which is normally a matter of
+ * seconds: with the defaults the ten lookups span about five minutes (1s, 2s, 4s ... 60s, 60s ...),
+ * and the 15 min TTL bounds how long the provider waits for a final answer. After that the reference is
+ * treated as non-existent and the reversal is REJECTED with REFERENCE_NOT_FOUND (the provider may resend).
  */
-export const PENDING_REFERENCE_POLICY = Object.freeze({
+export interface PendingReferencePolicy {
+  readonly baseDelayMs: number;
+  readonly factor: number;
+  readonly maxDelayMs: number;
+  readonly maxAttempts: number;
+  readonly ttlMs: number;
+}
+
+export const DEFAULT_PENDING_REFERENCE_POLICY: PendingReferencePolicy = Object.freeze({
   baseDelayMs: 1000,
+  factor: 2,
   maxDelayMs: 60_000,
-  maxAttempts: 12,
+  maxAttempts: 10,
   ttlMs: 15 * 60_000,
 });
 
 export type PendingReferenceDecision = { retryAt: Date } | { giveUp: true };
 
-/** `attempts` = reprocessing attempts already made (0 right after the first submission). */
+/** `attempts` = failed reference lookups so far (0 right after the submission that found it missing). */
 export function nextPendingReferenceAttempt(p: {
   attempts: number;
-  createdAt: Date;
+  pendingSince: Date;
   now: Date;
-}, policy = PENDING_REFERENCE_POLICY): PendingReferenceDecision {
+}, policy: PendingReferencePolicy = DEFAULT_PENDING_REFERENCE_POLICY): PendingReferenceDecision {
   if (p.attempts >= policy.maxAttempts) return { giveUp: true };
-  if (p.now.getTime() - p.createdAt.getTime() >= policy.ttlMs) return { giveUp: true };
-  const delay = Math.min(policy.baseDelayMs * 2 ** p.attempts, policy.maxDelayMs);
+  if (p.now.getTime() - p.pendingSince.getTime() >= policy.ttlMs) return { giveUp: true };
+  const delay = Math.min(policy.baseDelayMs * policy.factor ** p.attempts, policy.maxDelayMs);
   return { retryAt: new Date(p.now.getTime() + delay) };
+}
+
+/**
+ * When a transaction that just became PENDING_REFERENCE is first retried: the delay for zero failed lookups,
+ * `min(baseDelayMs, maxDelayMs)`. Equal to nextPendingReferenceAttempt with `attempts: 0`, which never gives up.
+ */
+export function firstRetryAt(now: Date, policy: PendingReferencePolicy): Date {
+  return new Date(now.getTime() + Math.min(policy.baseDelayMs, policy.maxDelayMs));
 }
