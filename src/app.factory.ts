@@ -6,6 +6,8 @@ import { SQSClient } from '@aws-sdk/client-sqs';
 import type { AppConfig } from './config';
 import { ormConfig } from './database/mikro-orm.config';
 import { HealthController } from './health/health.controller';
+import { WalletsController } from './wallets/wallets.controller';
+import { WalletRepository } from './wallets/wallet.repository';
 import { APP_CONFIG } from './tokens';
 
 @Module({})
@@ -14,9 +16,10 @@ class AppModule {
     return {
       module: AppModule,
       imports: [MikroOrmModule.forRoot(ormConfig(config.databaseUrl))],
-      controllers: [HealthController],
+      controllers: [HealthController, WalletsController],
       providers: [
         { provide: APP_CONFIG, useValue: config },
+        WalletRepository,
         {
           provide: SQSClient,
           useFactory: () =>

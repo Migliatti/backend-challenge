@@ -4,10 +4,10 @@
 
 **Blocked by:** 01, 02
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Constraints no schema: única wallet por `playerId+currency`, saldo ≥ 0, ledger imutável (sem UPDATE/DELETE), no máximo um lançamento por transação por wallet
-- [ ] Wallet duplicada → conflito HTTP
-- [ ] `version` = 1 após criação
-- [ ] `WalletLedgerEntry.create` valida `before ± money == after`
-- [ ] Testes de integração das migrations e constraints
+- [x] Constraints no schema: única wallet por `playerId+currency`, saldo ≥ 0, ledger imutável (sem UPDATE/DELETE), no máximo um lançamento por transação por wallet
+- [x] Wallet duplicada → conflito HTTP
+- [x] `version` = 1 após criação
+- [x] `WalletLedgerEntry.create` valida `before ± money == after`
+- [x] Testes de integração das migrations e constraints
