@@ -1,5 +1,8 @@
 #!/bin/sh
 set -eu
+# Integration events (outbox publisher). Created first: the healthcheck waits on the last queue.
+awslocal sqs create-queue --queue-name wallet-events.fifo \
+  --attributes FifoQueue=true,ContentBasedDeduplication=false
 DLQ_URL=$(awslocal sqs create-queue --queue-name wager-transactions-dlq.fifo \
   --attributes FifoQueue=true,ContentBasedDeduplication=false \
   --query QueueUrl --output text)

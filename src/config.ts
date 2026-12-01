@@ -5,6 +5,8 @@ export interface AppConfig {
   sqsEndpoint: string;
   sqsQueueName: string;
   sqsReadyTimeoutMs: number;
+  sqsEventsQueueName: string;
+  outboxPollMs: number;
 }
 
 export function loadConfig(env: Record<string, string | undefined> = process.env): AppConfig {
@@ -16,5 +18,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     sqsEndpoint: env.SQS_ENDPOINT ?? `http://localhost:${env.LOCALSTACK_PORT ?? 4566}`,
     sqsQueueName: env.SQS_QUEUE_NAME ?? 'wager-transactions.fifo',
     sqsReadyTimeoutMs: Number(env.SQS_READY_TIMEOUT_MS ?? 3000),
+    sqsEventsQueueName: env.SQS_EVENTS_QUEUE_NAME ?? 'wallet-events.fifo',
+    outboxPollMs: Number(env.OUTBOX_POLL_MS ?? 1000),
   };
 }

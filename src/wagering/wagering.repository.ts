@@ -5,6 +5,8 @@ import { Wallet } from '../domain/wallet/wallet';
 import { WagerTransaction, WagerTransactionStatus } from '../domain/wallet/wager-transaction';
 import { applyTransaction } from '../domain/wagering/apply-transaction';
 import { FailureCode, WageringError } from '../domain/wagering/failure-code';
+import { eventsForTransaction } from '../domain/events/integration-event';
+import { enqueueOutbox } from '../outbox/outbox.publisher';
 
 export interface SubmissionResult {
   transactionId: string;
@@ -72,6 +74,7 @@ export class WageringRepository {
         );
         if (updated.length !== 1) throw new WageringError(FailureCode.TransientFailure, 'Concurrent wallet update');
       }
+      await enqueueOutbox(run, eventsForTransaction(tx, wallet, entry, { correlationId: tx.idempotencyKey, at: now }));
       return {
         transactionId: tx.id, status: tx.status, balance: wallet.balance, failureCode: tx.failureCode,
         idempotentReplay: false,
