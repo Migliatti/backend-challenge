@@ -100,6 +100,12 @@ Decisão: **não integrar IdP** neste timebox (auth não pontua, README §2). O 
 - `GET /metrics`: `wager_transactions_total{status}`, `wager_duplicates_total`, `wager_errors_total{failureCode}`, `wager_lock_conflicts_total`, `wager_processing_latency_ms`, `outbox_pending`, `outbox_lag_ms`, `outbox_published_total`, `outbox_publish_failures_total`, `pending_reference_retries_total`, `sqs_retries_total`, `sqs_dlq_total`, `reconciliations_total`, `reconciliation_divergences_total`.
 - `GET /health/live` e `/health/ready` (checa Postgres e SQS; 503 se algum estiver fora).
 
+## Teste de carga
+
+- `bun run test:load` (`test/load/`): gerador próprio com carga em taxa aberta (latência medida desde o horário agendado), réplicas reais de cada papel e invariantes financeiras verificadas por SQL ao fim. Parâmetros e cenários estão no README, seção "Teste de carga".
+- O veredito depende só das invariantes; não há limite de RPS ou latência.
+- Relatório de referência, com análise escrita à mão: [`docs/load-test/REFERENCE.md`](docs/load-test/REFERENCE.md) (pendente de uma execução completa).
+
 ## Limitações e dívida técnica
 
 - **Métricas em memória por instância** (`Metrics` com `Map`): somem no restart e não agregam entre réplicas; o caminho natural é Prometheus/OpenTelemetry.

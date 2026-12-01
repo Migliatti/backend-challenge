@@ -774,10 +774,11 @@ Testes (integração contra containers reais, sem mocks):
 
 ```bash
 bun run typecheck
-bun run test:unit         # src/**/*.test.ts (inclui a checagem de camadas), sem containers
+bun run test:unit         # src/**/*.test.ts (inclui a checagem de camadas) e test/load/**/*.test.ts, sem containers
 bun run test:int          # test/integration/: postgres + localstack (compose.test.yml), derruba com down -v mesmo em falha
 bun run test:concurrency  # test/concurrency/: mesmo stack, suíte de concorrência
 bun run test               # = test:unit && test:int && test:concurrency
+bun run test:load         # teste de carga (stack próprio, manual, não roda na CI): ver "Teste de carga" abaixo
 # stacks paralelas: COMPOSE_PROJECT_NAME=x POSTGRES_PORT=15445 LOCALSTACK_PORT=14579 bun run test:int
 ```
 
@@ -842,3 +843,41 @@ await stopAll();                      // afterEach
 Smoke test do helper: `test/integration/processes.int.test.ts` (3 processos chegam a `ready` e encerram com `SIGTERM`).
 
 **Regra dos testes de integração:** o ledger é append-only e não pode ser truncado, então os testes **não dependem de banco limpo** nem de ordem. Cada teste cria seus próprios dados com IDs únicos (`createTestWallet` em `test/harness.ts`) e toda asserção filtra pelos próprios IDs — nunca contar linhas globais. Testes que precisam de um schema próprio (ex.: `migrations.int.test.ts`) criam e removem um database descartável.
+
+### Teste de carga (`bun run test:load`)
+
+Diferencial opcional (issue #7). Um experimento manual e reproduzível: sobe um stack próprio (Postgres e LocalStack em um projeto Compose separado, nas portas `POSTGRES_PORT` e `LOCALSTACK_PORT`, padrão `25432` e `24566`, derrubado com `down -v` ao fim), inicia cada papel como processo real em réplicas, executa os cenários em sequência e grava um relatório em markdown. Não há meta de RPS nem limite de latência: o veredito depende só das invariantes.
+
+```bash
+bun run test:load                                  # execução completa (~12 min com os padrões)
+bun run test:load -- --smoke                       # poucos segundos por cenário; também roda em test:int
+bun run test:load -- --replicas-api=2 --rate=300   # parâmetros sobrescrevem os padrões
+```
+
+| Parâmetro | Padrão | Significado |
+|---|---|---|
+| `--replicas-api`, `--replicas-consumer`, `--replicas-outbox`, `--replicas-pending` | `3` | réplicas de cada papel |
+| `--warmup` | `30` | segundos de aquecimento por cenário, descartados das medições |
+| `--duration` | `120` | segundos medidos por cenário |
+| `--rate` | `200` | operações/s alvo nos cenários HTTP (`distributed`, `hot`, `mixed`) |
+| `--sqs-rate` | `50` | mensagens/s alvo no cenário `sqs` |
+| `--wallets` | `200` | wallets por cenário (`hot` usa uma só) |
+| `--seed` | `wagering-load-1` | semente dos ids externos, Idempotency Keys e escolhas |
+| `--scenarios` | todos | subconjunto de `distributed,hot,mixed,sqs` |
+| `--drain-timeout` | `60` | segundos para outbox e SQS terminarem depois da carga |
+| `--reconciliation-sample` | `20` | wallets reconciliadas ao fim |
+| `--report-dir` | `reports/load` | pasta onde é criada `<data-hora>/report.md` |
+| `--smoke` | | perfil curto: 1 réplica por papel, 3s por cenário, 10 wallets |
+
+Os cenários:
+
+- `distributed`: BET e WIN espalhados por muitas wallets (sem disputa por lock).
+- `hot`: as mesmas operações, todas na mesma wallet: o custo do lock pessimista no pior caso (ADR 0001).
+- `mixed`: BET, WIN, LOSS, REFUND e ROLLBACK, com replays, conflitos de Idempotency Key (409), reversões enviadas antes da referência (`PENDING_REFERENCE`) e BETs sem saldo de propósito (422).
+- `sqs`: mensagens `WagerTransactionRequested` na fila `wager-transactions.fifo`; mede o tempo até a transação ficar terminal, a profundidade da fila e a DLQ.
+
+Cada cenário mede throughput, latências p50/p95/p99 por tipo de operação, classes de resultado (sucesso, rejeição de negócio, 409, 503, 500, erro de rede, inesperado), deltas de `/metrics` somados entre réplicas (conflitos de lock, duplicatas, erros), lag e tempo de drenagem da outbox, e atividade do Postgres. Ao fim, consultas SQL conferem as invariantes nas wallets do próprio run: saldo igual ao ledger, nenhum lançamento duplicado por transação, nenhum saldo negativo, outbox drenada, todo evento terminal presente, nenhuma transação em aberto, uma transação por Idempotency Key, e uma reconciliação amostrada consistente. Mensagens SQS precisam ter chegado a estado terminal.
+
+O processo sai com `0` se todas as invariantes valerem e com `1` se alguma falhar, independentemente dos números de desempenho. Os ids gerados seguem a seed, mas os tempos dependem da máquina.
+
+O relatório fica em `reports/load/<AAAAMMDD-HHMMSS>/report.md` (pasta fora do git) e traz ambiente, parâmetros, metodologia, uma tabela-resumo, detalhes por cenário e a tabela de invariantes. O relatório de referência, com análise escrita à mão, fica em [`docs/load-test/REFERENCE.md`](docs/load-test/REFERENCE.md) e ainda está pendente de uma execução completa.
