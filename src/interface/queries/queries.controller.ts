@@ -3,6 +3,7 @@ import { ProviderAuthGuard } from '../auth/provider-auth.guard';
 import { Controller, Get, HttpException, Param, Query } from '@nestjs/common';
 import { FailureCode, OutcomeClass, WageringError } from '../../domain/wagering/failure-code';
 import { QueriesRepository } from '../../infrastructure/queries/queries.repository';
+import { WagerTransactionStatus } from '../../domain/wallet/wager-transaction';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export const DEFAULT_LEDGER_LIMIT = 50;
@@ -55,6 +56,10 @@ const txView = (t: Row) => ({
   ...(t.failure_code ? { failureCode: t.failure_code } : {}),
   ...(t.reference_external_transaction_id ? { referenceExternalTransactionId: t.reference_external_transaction_id } : {}),
   ...(t.result_balance_cents != null ? { balance: money(t.result_balance_cents, t.currency) } : {}),
+  // Retry progress is shown only while the transaction waits for its reference (ticket 42).
+  ...(t.status === WagerTransactionStatus.PendingReference
+    ? { referenceAttempts: Number(t.reference_attempts), nextReferenceAttemptAt: iso(t.next_reference_attempt_at) }
+    : {}),
   createdAt: iso(t.created_at),
   processedAt: iso(t.processed_at),
 });
