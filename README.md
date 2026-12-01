@@ -753,10 +753,11 @@ Pré-requisitos: Bun 1.x e Docker (Compose v2).
 
 ```bash
 bun install
-cp .env.example .env            # opcional: portas do host (APP_PORT, POSTGRES_PORT, LOCALSTACK_PORT)
+cp .env.example .env            # opcional: portas do host (POSTGRES_PORT, LOCALSTACK_PORT)
 docker compose up -d --build    # migrate (one-shot: aplica migrations e sai) + app + PostgreSQL + LocalStack (filas wager-transactions*.fifo, tópico SNS wagering-events e fila de teste criados no init)
-curl localhost:3000/health/live
-curl localhost:3000/health/ready   # 200 só com PostgreSQL e SQS alcançáveis, senão 503
+API=$(docker compose port app 3000)   # a API publica porta efêmera (cada réplica tem a sua)
+curl http://$API/health/live
+curl http://$API/health/ready   # 200 só com PostgreSQL e SQS alcançáveis, senão 503
 ```
 
 Migrations (MikroORM, versionadas e reversíveis, em `src/infrastructure/database/migrations`):
@@ -790,15 +791,15 @@ Um único código; o papel escolhido por `ROLE` define qual módulo sobe (ADR 00
 
 | `ROLE` | Função | Porta de health e métricas | Porta no host |
 |---|---|---|---|
-| `api` | API HTTP pública (wallets, transações, consultas, reconciliação) | `PORT` (3000) | `APP_PORT` |
+| `api` | API HTTP pública (wallets, transações, consultas, reconciliação) | `PORT` (3000) | efêmera: `docker compose port app 3000` |
 | `consumer` | Consome `wager-transactions.fifo` | `OPS_PORT` (3001) | nenhuma |
 | `outbox` | Publica os eventos do outbox | `OPS_PORT` (3001) | nenhuma |
 | `pending-worker` | Reprocessa transações `PENDING_REFERENCE` | `OPS_PORT` (3001) | nenhuma |
 
-Papéis de worker nunca ligam a porta pública, então réplicas não colidem. Escala de qualquer papel:
+Nenhum papel fixa porta no host: a API publica uma porta efêmera por réplica e papéis de worker não publicam porta alguma (só `OPS_PORT` interna), então réplicas não colidem. Escala de qualquer papel:
 
 ```bash
-docker compose up -d --wait --scale consumer=3 --scale outbox=3 --scale pending-worker=3
+docker compose up -d --wait --scale app=3 --scale consumer=3 --scale outbox=3 --scale pending-worker=3
 ```
 
 Comandos úteis de processo único (fora do Compose):

@@ -90,3 +90,12 @@ test('worker roles expose health on OPS_PORT inside the container, and the probe
     expect(JSON.stringify(service.healthcheck)).toContain('/health/live');
   }
 });
+
+// Review item 1: the api role scales like the workers, so it may not pin a host port
+// (a fixed `published` port makes every replica after the first fail to bind).
+test('the api role publishes no fixed host port and fixes no container name, so `--scale app=3` does not collide', () => {
+  const app = model.services.app!;
+  const fixedHostPorts = ((app.ports ?? []) as { published?: string }[]).filter((p) => p.published !== undefined);
+  expect(fixedHostPorts).toEqual([]);
+  expect(app.container_name).toBeUndefined();
+});

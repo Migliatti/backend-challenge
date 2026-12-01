@@ -1,9 +1,10 @@
-# Host ports are configurable so several stacks can run side by side:
-#   APP_PORT=13000 POSTGRES_PORT=15432 LOCALSTACK_PORT=14566 docker compose -p mystack up -d
+# Postgres and LocalStack host ports are configurable so several stacks can run side by side:
+#   POSTGRES_PORT=15432 LOCALSTACK_PORT=14566 docker compose -p mystack up -d
 #
 # One image, one service per role (ADR 0003). Scale any role with --scale, e.g.:
-#   docker compose up -d --wait --scale consumer=3 --scale outbox=3 --scale pending-worker=3
-# Worker roles publish no host ports (health and metrics stay on the internal OPS_PORT), so replicas never collide.
+#   docker compose up -d --wait --scale app=3 --scale consumer=3 --scale outbox=3 --scale pending-worker=3
+# No role pins a host port: api publishes an ephemeral one (find it with `docker compose port app 3000`),
+# and worker roles publish none (health and metrics stay on the internal OPS_PORT), so replicas never collide.
 x-app-env: &app-env
   DATABASE_URL: postgres://app:app@postgres:5432/wagering
   SQS_ENDPOINT: http://localstack:4566
@@ -70,7 +71,8 @@ services:
       ROLE: api
       PORT: 3000
     ports:
-      - "${APP_PORT:-3000}:3000"
+      # Container port only: Docker picks a free host port per replica.
+      - "3000"
     depends_on:
       <<: *app-deps
 
