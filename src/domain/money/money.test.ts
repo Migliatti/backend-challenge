@@ -40,6 +40,53 @@ describe("Money", () => {
     expect(a.equals(Money.from("10.00", "USD"))).toBe(false);
   });
 
+  test.each([
+    ["25", "25.00"],
+    ["25.0", "25.00"],
+    ["25.00", "25.00"],
+  ])("from(%p) round-trips to %p", (input, expected) => {
+    expect(Money.from(input, "BRL").toString()).toBe(expected);
+    expect(Money.from(input, "BRL").toJSON()).toEqual({ amount: expected, currency: "BRL" });
+  });
+
+  test("negate returns the opposite amount as a new instance and leaves the original untouched", () => {
+    const a = Money.from("1.50", "BRL");
+    const n = a.negate();
+    expect(n).not.toBe(a);
+    expect(n.toString()).toBe("-1.50");
+    expect(n.isNegative()).toBe(true);
+    expect(n.negate().equals(a)).toBe(true);
+    expect(a.toString()).toBe("1.50");
+    expect(a.isNegative()).toBe(false);
+  });
+
+  test("negate of zero is zero", () => {
+    const z = Money.zero("BRL").negate();
+    expect(z.isZero()).toBe(true);
+    expect(z.isNegative()).toBe(false);
+    expect(z.toString()).toBe("0.00");
+  });
+
+  test("isPositive is true only for strictly greater than zero", () => {
+    expect(Money.from("0.01", "BRL").isPositive()).toBe(true);
+    expect(Money.from("25", "BRL").isPositive()).toBe(true);
+    expect(Money.zero("BRL").isPositive()).toBe(false);
+    expect(Money.from("0.01", "BRL").negate().isPositive()).toBe(false);
+  });
+
+  test("isLessThan compares like lessThan", () => {
+    const a = Money.from("10", "BRL");
+    const b = Money.from("10.01", "BRL");
+    expect(a.isLessThan(b)).toBe(true);
+    expect(b.isLessThan(a)).toBe(false);
+    expect(a.isLessThan(Money.from("10.00", "BRL"))).toBe(false);
+    expect(a.isLessThan(b)).toBe(a.lessThan(b));
+  });
+
+  test("isLessThan throws a domain error across currencies", () => {
+    expect(() => Money.from("1", "BRL").isLessThan(Money.from("1", "USD"))).toThrow(CurrencyMismatchError);
+  });
+
   test("operations across currencies throw a domain error", () => {
     const brl = Money.from("1", "BRL");
     const usd = Money.from("1", "USD");

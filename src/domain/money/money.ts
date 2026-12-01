@@ -74,12 +74,25 @@ export class Money {
     return this.compare(other) >= 0;
   }
 
-  lessThan(other: Money): boolean {
+  isLessThan(other: Money): boolean {
     return this.compare(other) === -1;
+  }
+
+  /** Alias of isLessThan, kept for existing callers. */
+  lessThan(other: Money): boolean {
+    return this.isLessThan(other);
+  }
+
+  negate(): Money {
+    return new Money(-this.cents, this.currency);
   }
 
   isZero(): boolean {
     return this.cents === 0n;
+  }
+
+  isPositive(): boolean {
+    return this.cents > 0n;
   }
 
   isNegative(): boolean {

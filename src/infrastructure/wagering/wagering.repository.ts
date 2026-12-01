@@ -5,11 +5,12 @@ import { WagerTransaction, WagerTransactionStatus } from '../../domain/wallet/wa
 import { applyTransaction } from '../../domain/wagering/apply-transaction';
 import { FailureCode, WageringError } from '../../domain/wagering/failure-code';
 import { eventsForTransaction } from '../../domain/events/integration-event';
+import { fromCents, toCents } from '../database/money-mapper';
 import { enqueueOutbox } from '../outbox/outbox.publisher';
 import { schedulePendingReference } from './pending-reference.repository';
 import { classifyInfraError } from './infra-error';
 import {
-  exec, fromCents, loadReference, lockWallet, persistOutcome, toCents, type Run, type WagerTransactionRow,
+  exec, loadReference, lockWallet, persistOutcome, type Run, type WagerTransactionRow,
 } from './wager-persistence';
 
 export interface SubmissionResult {
