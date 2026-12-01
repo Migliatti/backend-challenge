@@ -24,7 +24,7 @@ let app: RunningApp;
 let orm: MikroORM;
 
 /** Every telemetry call made since the last reset: what the logs are built from (messageId included). */
-interface TelemetryCall { kind: 'resolved' | 'failed'; messageId?: string }
+interface TelemetryCall { kind: 'resolved' | 'failed'; messageId?: string; correlationId?: string }
 const telemetryCalls: TelemetryCall[] = [];
 const original: SubmissionObserver = { resolved: submissionTelemetry.resolved, failed: submissionTelemetry.failed };
 
@@ -33,11 +33,11 @@ beforeAll(async () => {
   await orm.getMigrator().up();
   app = await startApp(config);
   submissionTelemetry.resolved = (result, trace) => {
-    telemetryCalls.push({ kind: 'resolved', messageId: trace.messageId });
+    telemetryCalls.push({ kind: 'resolved', messageId: trace.messageId, correlationId: trace.correlationId });
     original.resolved(result, trace);
   };
   submissionTelemetry.failed = (error, trace) => {
-    telemetryCalls.push({ kind: 'failed', messageId: trace.messageId });
+    telemetryCalls.push({ kind: 'failed', messageId: trace.messageId, correlationId: trace.correlationId });
     original.failed(error, trace);
   };
 });
@@ -266,6 +266,8 @@ describe('submission outcomes per error class (HTTP status and SQS disposition)'
       for (const call of log.calls) {
         const want = call.kind === 'failed' ? log.transportId : log.envelopeId;
         expect({ name, kind: call.kind, messageId: call.messageId }).toEqual({ name, kind: call.kind, messageId: want });
+        // Base logged an SQS failure with the MessageId only, no correlationId.
+        if (call.kind === 'failed') expect({ name, correlationId: call.correlationId }).toEqual({ name, correlationId: undefined });
       }
     }
   });

@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { Money } from '../../domain/money/money';
 import { Wallet } from '../../domain/wallet/wallet';
 import { WagerTransaction, WagerTransactionKind, WagerTransactionStatus } from '../../domain/wallet/wager-transaction';
-import { FailureCode, OutcomeClass, WageringError } from '../../domain/wagering/failure-code';
+import { FailureCode, WageringError } from '../../domain/wagering/failure-code';
 import { DEFAULT_PENDING_REFERENCE_POLICY } from '../../domain/wagering/pending-reference';
 import {
   WagerSubmission, type InboxReceipt, type StoredSubmission, type SubmissionDecision, type SubmissionObserver,
@@ -220,10 +220,13 @@ describe('WagerSubmission: infrastructure errors', () => {
   test('a transient error is rethrown as it was raised, and nothing is recorded', async () => {
     const { store, observer, submission } = fixture();
     const fault = new TransientFault('lost connection');
+    const tx = bet();
     store.applyError = fault;
-    expect(await thrownBy(() => submission.submitTransaction(bet(), now))).toBe(fault);
+    expect(await thrownBy(() => submission.submitTransaction(tx, now))).toBe(fault);
     expect(store.rows.size).toBe(0);
     expect(observer.failedCalls).toEqual([fault]);
+    // HTTP has no transport id, so the failure is reported under the Idempotency-Key.
+    expect(observer.failedTraces).toEqual([{ correlationId: tx.idempotencyKey }]);
   });
 
   test('a permanent error is recorded as FAILED and answered as a result', async () => {
@@ -274,6 +277,7 @@ describe('WagerSubmission: infrastructure errors', () => {
       bet(), now, { consumerName: 'wager-transactions', messageId: 'envelope-1' }, { transportMessageId: 'sqs-1' },
     ));
     expect(observer.failedTraces.map((t) => t.messageId)).toEqual(['sqs-1']);
+    expect(observer.failedTraces[0]!.correlationId).toBeUndefined();
     store.applyError = undefined;
     await submission.submitTransaction(
       bet(), now, { consumerName: 'wager-transactions', messageId: 'envelope-2' }, { transportMessageId: 'sqs-2' },

@@ -77,21 +77,30 @@ export interface WagerSubmissionStore {
   recordFailed(failed: WagerTransaction, now: Date, inbox?: InboxReceipt): Promise<{ balance: Money } | undefined>;
   /** The stored transaction with the same provider and either the same Idempotency-Key or external id. */
   findOriginal(tx: WagerTransaction): Promise<StoredSubmission | undefined>;
-  /** Maps any error raised by the store to a classified WageringError (transient, permanent). */
+  /**
+   * Classifies an error the store raised, only to decide whether it is a permanent failure (then FAILED is
+   * recorded). The classified error is never rethrown: the use case always rethrows the error as it was raised.
+   */
   classify(error: unknown): WageringError;
 }
 
 /**
- * How the transport delivered a submission. `transportMessageId` is the queue's own message id: failures are
- * reported under it, so they join the transport's logs. `startedAt` is when the caller began its own work
- * (for HTTP, the parse); the duration reported on success counts from it. Absent, it counts from the call.
+ * What the transport adds to a submission, for its own logs and timing. Both fields exist only to keep the
+ * adapters' output identical to what they logged before the use case existed; the use case needs neither.
+ *   - `transportMessageId`: the queue's MessageId (SQS). A failure is then reported with it as `messageId` and
+ *     without a correlationId, which is what the consumer logged, so it joins sqs.retry and sqs.dlq. Absent
+ *     (HTTP), a failure is reported under the Idempotency-Key. A success is reported under the envelope's
+ *     messageId (`InboxReceipt.messageId`) either way. So one SQS submission can log two ids: the envelope's on
+ *     wager.processed and the transport's on wager.failed.
+ *   - `startedAt`: when the caller began its work (for HTTP, before parsing). The success duration counts from it,
+ *     as the HTTP adapter logged it. Absent, it counts from the call.
  */
 export interface SubmissionCall {
   transportMessageId?: string;
   startedAt?: number;
 }
 
-/** Where the outcome of a submission is reported: metrics and logs live behind this port. */
+/** The fields a log line carries for a submission. `correlationId` is the Idempotency-Key; see SubmissionCall for `messageId`. */
 export interface SubmissionTrace {
   correlationId?: string;
   messageId?: string;
@@ -113,12 +122,12 @@ export interface WagerSubmissionSettings {
  *   - applied, or REJECTED by a business rule: a result (200, 202, 422 on the HTTP side)
  *   - a duplicate: the original's result, marked `idempotentReplay`; a different payload under the same key is
  *     IDEMPOTENCY_CONFLICT; an original still in flight is TEMPORARILY_UNAVAILABLE
- *   - a permanent infrastructure error: recorded as FAILED and returned as a result; if even that record cannot
- *     be written, PERMANENT_PROCESSING_ERROR is thrown (the message is not recorded and may be retried)
- *   - a transient infrastructure error: TEMPORARILY_UNAVAILABLE is thrown, nothing is persisted
+ *   - a permanent infrastructure error: recorded as FAILED and returned as a result. If the FAILED record cannot
+ *     be written either, the original error is rethrown unrecorded (the message may be retried)
+ *   - a transient infrastructure error: rethrown as it was raised; nothing is persisted (the adapters answer
+ *     503 or retry)
  * Domain outcomes are WageringError. Infrastructure errors are rethrown as they were raised, so the adapters
- * map them as before (HTTP classifies them, the queue retries them, a malformed-JSON SyntaxError goes to the
- * DLQ); the one exception is a permanent failure that could not be recorded, which keeps its original error too.
+ * map them as before (HTTP classifies them, the queue retries them, a malformed-JSON SyntaxError goes to the DLQ).
  */
 export class WagerSubmission {
   constructor(
@@ -135,7 +144,11 @@ export class WagerSubmission {
     try {
       result = (await this.attempt(tx, now, inbox)) ?? (await this.resolveDuplicate(tx));
     } catch (err) {
-      this.observer.failed(err, { correlationId: tx.idempotencyKey, messageId: call.transportMessageId });
+      // Only the transport's own fields, as the adapter logged them: SQS by MessageId, HTTP by Idempotency-Key.
+      const failure: SubmissionTrace = 'transportMessageId' in call
+        ? { messageId: call.transportMessageId }
+        : { correlationId: tx.idempotencyKey };
+      this.observer.failed(err, failure);
       throw err;
     }
     this.observer.resolved(result, {
