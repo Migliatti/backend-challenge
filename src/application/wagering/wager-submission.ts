@@ -81,6 +81,16 @@ export interface WagerSubmissionStore {
   classify(error: unknown): WageringError;
 }
 
+/**
+ * How the transport delivered a submission. `transportMessageId` is the queue's own message id: failures are
+ * reported under it, so they join the transport's logs. `startedAt` is when the caller began its own work
+ * (for HTTP, the parse); the duration reported on success counts from it. Absent, it counts from the call.
+ */
+export interface SubmissionCall {
+  transportMessageId?: string;
+  startedAt?: number;
+}
+
 /** Where the outcome of a submission is reported: metrics and logs live behind this port. */
 export interface SubmissionTrace {
   correlationId?: string;
@@ -106,7 +116,9 @@ export interface WagerSubmissionSettings {
  *   - a permanent infrastructure error: recorded as FAILED and returned as a result; if even that record cannot
  *     be written, PERMANENT_PROCESSING_ERROR is thrown (the message is not recorded and may be retried)
  *   - a transient infrastructure error: TEMPORARILY_UNAVAILABLE is thrown, nothing is persisted
- * Every thrown error is a WageringError.
+ * Domain outcomes are WageringError. Infrastructure errors are rethrown as they were raised, so the adapters
+ * map them as before (HTTP classifies them, the queue retries them, a malformed-JSON SyntaxError goes to the
+ * DLQ); the one exception is a permanent failure that could not be recorded, which keeps its original error too.
  */
 export class WagerSubmission {
   constructor(
@@ -115,14 +127,16 @@ export class WagerSubmission {
     private readonly settings: WagerSubmissionSettings,
   ) {}
 
-  async submitTransaction(tx: WagerTransaction, now: Date, inbox?: InboxReceipt): Promise<SubmissionResult> {
-    const startedAt = performance.now();
+  async submitTransaction(
+    tx: WagerTransaction, now: Date, inbox?: InboxReceipt, call: SubmissionCall = {},
+  ): Promise<SubmissionResult> {
+    const startedAt = call.startedAt ?? performance.now();
     let result: SubmissionResult;
     try {
       result = (await this.attempt(tx, now, inbox)) ?? (await this.resolveDuplicate(tx));
     } catch (err) {
-      this.observer.failed(err, { correlationId: tx.idempotencyKey, messageId: inbox?.messageId });
-      throw this.store.classify(err);
+      this.observer.failed(err, { correlationId: tx.idempotencyKey, messageId: call.transportMessageId });
+      throw err;
     }
     this.observer.resolved(result, {
       correlationId: tx.idempotencyKey, messageId: inbox?.messageId, walletId: tx.walletId, providerId: tx.providerId,

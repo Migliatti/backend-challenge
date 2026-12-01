@@ -5,7 +5,7 @@ import {
 import { FailureCode, OutcomeClass, WageringError } from '../../domain/wagering/failure-code';
 import type { WagerTransaction } from '../../domain/wallet/wager-transaction';
 import type { InboxReceipt } from '../../application/wagering/wager-submission';
-import { parseTransaction } from './wagering.controller';
+import { parseTransaction } from './transaction-parser';
 import { log } from '../../infrastructure/observability/logger';
 import { metrics } from '../../infrastructure/observability/metrics';
 import type { WageringRepository } from '../../infrastructure/wagering/wagering.repository';
@@ -28,18 +28,16 @@ type Disposition = 'ack' | 'retry' | 'dlq';
 /**
  * Business/terminal outcomes are acked; invalid payloads go to the DLQ (permanent).
  * Transient and unclassified errors are retried up to `maxAttempts`, then DLQ'd.
- * A FAILED record is a result, not an error, so a PermanentFailure thrown by the use case is one that could
- * not be recorded: the message stays in the queue and is retried.
  */
 export function dispositionFor(err: unknown): Disposition {
   if (err instanceof SyntaxError) return 'dlq'; // malformed JSON never becomes valid
   if (!(err instanceof WageringError)) return 'retry';
   switch (err.outcome) {
     case OutcomeClass.TransientFailure: return 'retry';
-    case OutcomeClass.PermanentFailure: return 'retry';
     case OutcomeClass.NotFound:
     case OutcomeClass.IdempotencyConflict:
-    case OutcomeClass.BusinessRejection: return 'ack'; // persisted as REJECTED, or replayed
+    case OutcomeClass.BusinessRejection:
+    case OutcomeClass.PermanentFailure: return 'ack'; // persisted as REJECTED/FAILED
     default: return 'dlq';
   }
 }
@@ -103,7 +101,7 @@ export class WagerTransactionConsumer {
       return dispositionFor(err);
     }
     try {
-      await this.repo.submitTransaction(parsed.tx, new Date(), parsed.inbox);
+      await this.repo.submitTransaction(parsed.tx, new Date(), parsed.inbox, { transportMessageId: m.MessageId });
       return 'ack';
     } catch (err) {
       return dispositionFor(err);
