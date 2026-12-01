@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { MikroORM } from '@mikro-orm/postgresql';
 import { ormConfig } from '../../src/infrastructure/database/mikro-orm.config';
 import { PendingReferenceReprocessor } from '../../src/application/wagering/pending-reference.reprocessor';
+import { PendingReferenceRepository } from '../../src/infrastructure/wagering/pending-reference.repository';
 import { createTestWallet, startApp, testConfig, type RunningApp, type TestWallet, assertLedgerInvariant } from '../harness';
 
 let app: RunningApp;
@@ -51,8 +52,8 @@ describe('PENDING_REFERENCE reprocessing', () => {
     expect((await submit(bet)).json).toMatchObject({ status: 'PROCESSED', balance: { amount: '60.00' } });
 
     // two worker instances racing over the same due rows
-    const a = new PendingReferenceReprocessor(orm);
-    const b = new PendingReferenceReprocessor(orm);
+    const a = new PendingReferenceReprocessor(new PendingReferenceRepository(orm));
+    const b = new PendingReferenceReprocessor(new PendingReferenceRepository(orm));
     await Promise.all([a.runOnce(later(2000)), b.runOnce(later(2000)), a.runOnce(later(2000))]);
 
     const replay = await submit(rollback);
@@ -71,7 +72,7 @@ describe('PENDING_REFERENCE reprocessing', () => {
     const w = await createTestWallet(app, { amount: '100.00' });
     const refund = body(w, 'REFUND', '10.00', { referenceExternalTransactionId: randomUUID() });
     const { json } = await submit(refund);
-    const rp = new PendingReferenceReprocessor(orm);
+    const rp = new PendingReferenceReprocessor(new PendingReferenceRepository(orm));
     await rp.runOnce(new Date());
     let [row] = await sql('select status, pending_attempts from wager_transactions where id = ?', [json.transactionId]);
     expect(row).toEqual({ status: 'PENDING_REFERENCE', pending_attempts: 0 });
@@ -84,7 +85,7 @@ describe('PENDING_REFERENCE reprocessing', () => {
     const w = await createTestWallet(app, { amount: '100.00' });
     const refund = body(w, 'REFUND', '10.00', { referenceExternalTransactionId: randomUUID() });
     const { json } = await submit(refund);
-    await new PendingReferenceReprocessor(orm).runOnce(later(16 * 60_000));
+    await new PendingReferenceReprocessor(new PendingReferenceRepository(orm)).runOnce(later(16 * 60_000));
 
     const replay = await submit(refund);
     expect(replay).toMatchObject({ status: 422, json: { status: 'REJECTED', failureCode: 'REFERENCE_NOT_FOUND' } });

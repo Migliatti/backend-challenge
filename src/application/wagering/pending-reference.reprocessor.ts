@@ -1,34 +1,41 @@
-import type { MikroORM } from '@mikro-orm/postgresql';
-import { WagerTransactionStatus, type WagerTransaction } from '../../domain/wallet/wager-transaction';
+import type { WagerTransaction } from '../../domain/wallet/wager-transaction';
+import type { Wallet } from '../../domain/wallet/wallet';
+import type { WalletLedgerEntry } from '../../domain/wallet/wallet-ledger-entry';
+import { eventsForTransaction, type IntegrationEvent } from '../../domain/events/integration-event';
 import { applyTransaction } from '../../domain/wagering/apply-transaction';
 import { FailureCode } from '../../domain/wagering/failure-code';
 import { nextPendingReferenceAttempt } from '../../domain/wagering/pending-reference';
-import { eventsForTransaction } from '../../domain/events/integration-event';
-import { enqueueOutbox } from '../../infrastructure/outbox/outbox.publisher';
-import { metrics } from '../../infrastructure/observability/metrics';
-import {
-  exec, loadReference, lockWallet, persistOutcome, rehydrateTransaction, type Run, type WagerTransactionRow,
-} from '../../infrastructure/wagering/wager-persistence';
 
-/**
- * Called inside the submission transaction (wallet row already locked):
- *  - a transaction that just became PENDING_REFERENCE gets its first retry time;
- *  - a transaction that just got PROCESSED makes any reversal waiting on it due now,
- *    so the worker picks it up on its next tick instead of after the backoff.
- */
-export async function schedulePendingReference(run: Run, tx: WagerTransaction, now: Date): Promise<void> {
-  if (tx.status === WagerTransactionStatus.PendingReference) {
-    const d = nextPendingReferenceAttempt({ attempts: 0, createdAt: tx.createdAt, now });
-    const at = 'retryAt' in d ? d.retryAt : now;
-    await run('update wager_transactions set next_attempt_at = ? where id = ?', [at, tx.id]);
-  } else if (tx.status === WagerTransactionStatus.Processed) {
-    await run(
-      `update wager_transactions set next_attempt_at = ?
-       where status = 'PENDING_REFERENCE' and provider_id = ? and reference_external_transaction_id = ?
-         and next_attempt_at > ?`,
-      [now, tx.providerId, tx.externalTransactionId, now],
-    );
-  }
+/** A PENDING_REFERENCE transaction whose wallet is locked and whose row is still due. */
+export interface DueReference {
+  readonly wallet: Wallet;
+  readonly transaction: WagerTransaction;
+  /** Failed reference lookups made before this one. */
+  readonly pendingAttempts: number;
+  /** The reference transaction, if it has arrived by now, and whether it was already reversed by this kind. */
+  readonly reversal: { reference?: WagerTransaction; alreadyReversed?: boolean };
+  /**
+   * Records a failed reference lookup. With `retryAt` the attempt is saved for later; without it the
+   * caller gives up on the reference (the transaction is then rejected through `complete`).
+   */
+  missedLookup(attempts: number, retryAt?: Date): Promise<void>;
+  /** Stores the transaction's outcome, its ledger entry (if any) and the events it produced. */
+  complete(entry: WalletLedgerEntry | undefined, events: IntegrationEvent<unknown>[]): Promise<void>;
+}
+
+/** Persistence port of the reprocessor: the adapter owns SQL, row locks and the outbox. */
+export interface PendingReferenceStore {
+  /** Up to `limit` PENDING_REFERENCE transactions due at `now`, oldest attempt first. */
+  findDue(now: Date, limit: number): Promise<{ id: string; walletId: string }[]>;
+  /**
+   * Runs `handle` in one database transaction under the wallet's row lock, only if the transaction is
+   * still PENDING_REFERENCE and due (re-read FOR UPDATE). Otherwise it returns without calling `handle`.
+   */
+  withDueReference(
+    candidate: { id: string; walletId: string },
+    now: Date,
+    handle: (due: DueReference) => Promise<void>,
+  ): Promise<void>;
 }
 
 /**
@@ -40,48 +47,37 @@ export async function schedulePendingReference(run: Run, tx: WagerTransaction, n
  */
 export class PendingReferenceReprocessor {
   constructor(
-    private readonly orm: MikroORM,
+    private readonly store: PendingReferenceStore,
     private readonly batchSize = 50,
   ) {}
 
   /** Processes up to `batchSize` due rows; returns how many were examined. */
   async runOnce(now: Date = new Date()): Promise<number> {
-    const due = await this.orm.em.getConnection().execute(
-      `select id, wallet_id from wager_transactions
-       where status = 'PENDING_REFERENCE' and next_attempt_at <= ? order by next_attempt_at limit ?`,
-      [now, this.batchSize],
-    );
-    for (const row of due) await this.reprocess(row.id, row.wallet_id, now);
+    const due = await this.store.findDue(now, this.batchSize);
+    for (const candidate of due) await this.reprocess(candidate, now);
     return due.length;
   }
 
-  private async reprocess(id: string, walletId: string, now: Date): Promise<void> {
-    await this.orm.em.fork().transactional(async (em) => {
-      const run: Run = (q, p) => exec(em, q, p);
-      const wallet = await lockWallet(run, walletId);
-      const [r] = (await run(
-        `select * from wager_transactions where id = ? and status = 'PENDING_REFERENCE' and next_attempt_at <= ? for update`,
-        [id, now],
-      )) as unknown as WagerTransactionRow[];
-      if (!wallet || !r) return; // already handled by another instance, or no longer due
-      const tx = rehydrateTransaction(r);
-      const reversal = await loadReference(run, tx);
+  private reprocess(candidate: { id: string; walletId: string }, now: Date): Promise<void> {
+    return this.store.withDueReference(candidate, now, async (due) => {
+      const { wallet, transaction: tx, reversal } = due;
+      const eventContext = { correlationId: tx.idempotencyKey, at: now };
 
       if (!reversal.reference) {
-        const attempts = Number(r.pending_attempts) + 1;
-        const d = nextPendingReferenceAttempt({ attempts, createdAt: tx.createdAt, now });
-        metrics.inc('pending_reference_retries_total');
-        if ('retryAt' in d) {
-          await run('update wager_transactions set pending_attempts = ?, next_attempt_at = ? where id = ?',
-            [attempts, d.retryAt, id]);
+        const attempts = due.pendingAttempts + 1;
+        const decision = nextPendingReferenceAttempt({ attempts, createdAt: tx.createdAt, now });
+        if ('retryAt' in decision) {
+          await due.missedLookup(attempts, decision.retryAt);
           return;
         }
+        await due.missedLookup(attempts);
         tx.reject(FailureCode.ReferenceNotFound, now);
+        await due.complete(undefined, eventsForTransaction(tx, wallet, undefined, eventContext));
+        return;
       }
 
-      const { entry } = reversal.reference ? applyTransaction(wallet, tx, { at: now, ...reversal }) : {};
-      await persistOutcome(run, tx, wallet, entry);
-      await enqueueOutbox(run, eventsForTransaction(tx, wallet, entry, { correlationId: tx.idempotencyKey, at: now }));
+      const { entry } = applyTransaction(wallet, tx, { at: now, ...reversal });
+      await due.complete(entry, eventsForTransaction(tx, wallet, entry, eventContext));
     });
   }
 }

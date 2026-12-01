@@ -3,6 +3,7 @@ import { MikroORM } from '@mikro-orm/postgresql';
 import type { AppConfig } from '../../config';
 import { APP_CONFIG } from '../../tokens';
 import { PendingReferenceReprocessor } from '../../application/wagering/pending-reference.reprocessor';
+import { PendingReferenceRepository } from '../../infrastructure/wagering/pending-reference.repository';
 
 /** Scheduler: runs the PendingReferenceReprocessor every `pendingReferencePollMs` (0 disables). */
 @Injectable()
@@ -13,7 +14,7 @@ export class PendingReferenceWorker implements OnApplicationBootstrap, OnApplica
   private readonly reprocessor: PendingReferenceReprocessor;
 
   constructor(orm: MikroORM, @Optional() @Inject(APP_CONFIG) private readonly config: AppConfig) {
-    this.reprocessor = new PendingReferenceReprocessor(orm);
+    this.reprocessor = new PendingReferenceReprocessor(new PendingReferenceRepository(orm));
   }
 
   onApplicationBootstrap(): void {

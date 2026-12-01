@@ -38,6 +38,22 @@ describe('src layers', () => {
   }
 });
 
+describe('application layer', () => {
+  test('application orchestrates through ports: it imports neither infrastructure nor interface code', () => {
+    const offenders: string[] = [];
+    for (const file of sourceFiles(join(SRC, 'application'))) {
+      for (const spec of importSpecifiers(readFileSync(file, 'utf8'))) {
+        if (!spec.startsWith('.')) continue;
+        const layer = relative(SRC, resolve(dirname(file), spec)).split('/')[0];
+        if (layer === 'infrastructure' || layer === 'interface') {
+          offenders.push(`${relative(SRC, file)} -> ${spec}`);
+        }
+      }
+    }
+    expect(offenders).toEqual([]);
+  });
+});
+
 describe('domain purity', () => {
   const domainFiles = sourceFiles(join(SRC, 'domain'));
 

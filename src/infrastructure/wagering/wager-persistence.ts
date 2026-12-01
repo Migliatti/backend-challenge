@@ -9,7 +9,7 @@ import { FailureCode, WageringError } from '../../domain/wagering/failure-code';
 
 /**
  * Persistence helpers shared by every ledger writer (WageringRepository and
- * PendingReferenceReprocessor): row mappers, reference lookup and the single
+ * PendingReferenceRepository): row mappers, reference lookup and the single
  * "persist outcome" write (transaction status + ledger entry + versioned wallet update).
  */
 export type Run = (q: string, p: unknown[]) => Promise<Record<string, unknown>[]>;
