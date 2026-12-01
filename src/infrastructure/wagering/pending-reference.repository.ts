@@ -9,12 +9,13 @@ import { enqueueOutbox } from '../outbox/outbox.publisher';
 import { metrics } from '../observability/metrics';
 import { log } from '../observability/logger';
 import { runWithLogContext, setLogContext } from '../observability/correlation';
-import { levelFor } from '../observability/error-class';
+import { errorClassOf, levelFor } from '../observability/error-class';
 import {
   exec, loadReference, lockWallet, persistOutcome, rehydrateTransaction, setLockTimeout, type Run, type WagerTransactionRow,
 } from './wager-persistence';
 import { classifyInfraError } from './infra-error';
 import { isLockConflict } from '../database/sqlstate';
+import { recordOutcome } from './wagering.outcome';
 
 /**
  * Postgres adapter of the reprocessor's store: lease of due rows (with a fresh lease token per claim),
@@ -69,13 +70,14 @@ export class PendingReferenceRepository implements PendingReferenceStore {
   ): Promise<void> {
     // Counter updates are deferred until the transaction commits: a rolled-back outcome counts nothing.
     const onCommit: (() => void)[] = [];
+    const started = performance.now();
     try {
       await this.orm.em.fork().transactional(async (em) => {
         const run: Run = (q, p) => exec(em, q, p);
         // Bounded like the submissions: a wallet held by a concurrent writer fails this row as transient
         // (rolled back, no attempt consumed) instead of holding the batch and the lease indefinitely.
         await setLockTimeout(run, this.lockTimeoutMs);
-        const wallet = await lockWallet(run, candidate.walletId);
+        const wallet = await lockWallet(run, candidate.walletId, 'worker');
         const found = await run('select * from wager_transactions where id = ? for update', [candidate.id]);
         const [row] = found as unknown as WagerTransactionRow[];
         if (!wallet || !row || row.status !== WagerTransactionStatus.PendingReference) return; // resolved since it was claimed
@@ -102,13 +104,12 @@ export class PendingReferenceRepository implements PendingReferenceStore {
           complete: async (entry, events) => {
             await persistOutcome(run, transaction, wallet, entry, now, undefined);
             await enqueueOutbox(run, events);
-            const outcome = { kind: transaction.kind, status: transaction.status, failure_code: transaction.failureCode ?? '' };
-            onCommit.push(() => metrics.wagerTransactions.inc({ channel: 'worker', ...outcome }));
-            // Logged on commit, like the counters: a rolled-back outcome is not a result.
-            onCommit.push(() => log('info', 'wager.processed', {
-              channel: 'worker', kind: transaction.kind, transactionId: transaction.id, walletId: transaction.walletId,
-              providerId: transaction.providerId, status: transaction.status, failureCode: transaction.failureCode,
-            }));
+            // Counted and logged on commit, like the rest: a rolled-back outcome is not a result.
+            const result = {
+              transactionId: transaction.id, status: transaction.status, failureCode: transaction.failureCode,
+              idempotentReplay: false,
+            };
+            onCommit.push(() => recordOutcome(result, transaction, { channel: 'worker' }, started));
             if (transaction.failureCode === FailureCode.ReferenceNotFound) {
               onCommit.push(() => metrics.pendingReferenceExpired.inc());
             }
@@ -116,14 +117,12 @@ export class PendingReferenceRepository implements PendingReferenceStore {
         });
       });
     } catch (error) {
-      // Same lock-conflict count as the submission path (WageringController.recordError), so the metric means
+      // Same lock-conflict count as the submission path (recordError), so the metric means
       // one thing whichever channel waited for the wallet lock.
-      if (isLockConflict(error)) metrics.walletLockTimeouts.inc();
-      const transient = this.isTransient(error);
-      if (transient) metrics.pendingReferenceTransientErrors.inc();
-      log(levelFor(transient ? 'transient' : 'permanent'), 'pending_reference.attempt_failed', {
-        errorClass: transient ? 'transient' : 'permanent',
-      });
+      if (isLockConflict(error)) metrics.walletLockTimeouts.inc({ channel: 'worker' });
+      const errorClass = errorClassOf(error);
+      if (errorClass === 'transient') metrics.pendingReferenceTransientErrors.inc();
+      log(levelFor(errorClass), 'pending_reference.attempt_failed', { errorClass });
       throw error;
     }
     for (const count of onCommit) count();

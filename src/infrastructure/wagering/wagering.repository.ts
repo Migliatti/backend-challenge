@@ -11,6 +11,7 @@ import { WagerTransactionRejected, eventsForTransaction } from '../../domain/eve
 import { fromCents, toCents } from '../database/money-mapper';
 import { enqueueOutbox } from '../outbox/outbox.publisher';
 import { classifyInfraError } from './infra-error';
+import type { Channel } from '../observability/metrics';
 import {
   exec, loadReference, lockWallet, persistOutcome, setLockTimeout, type Run, type WagerTransactionRow,
 } from './wager-persistence';
@@ -69,10 +70,12 @@ export class WageringRepository {
   }
 
   private process(tx: WagerTransaction, now: Date, inbox?: InboxReceipt): Promise<SubmissionResult | undefined> {
+    // A queue message always carries its inbox receipt; an HTTP submission never does.
+    const channel: Channel = inbox ? 'sqs' : 'http';
     return this.orm.em.fork().transactional(async (em) => {
       const run: Run = (q, p) => exec(em, q, p);
       await setLockTimeout(run, this.lockTimeoutMs);
-      const wallet = await lockWallet(run, tx.walletId);
+      const wallet = await lockWallet(run, tx.walletId, channel);
       // Unknown wallet: born REJECTED so the row can satisfy the schema rule that only
       // WALLET_NOT_FOUND rejections may reference a missing wallet. No lock, balance or ledger involved.
       if (!wallet) tx.reject(FailureCode.WalletNotFound, now);

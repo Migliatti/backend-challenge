@@ -1,6 +1,6 @@
 import 'reflect-metadata';
 import { describe, expect, test } from 'bun:test';
-import { parseTransaction } from '../../src/interface/wagering/wagering.controller';
+import { parseTransaction } from '../../src/interface/wagering/wagering.parse';
 import { parseEnvelope } from '../../src/interface/wagering/wagering.consumer';
 import {
   createOperations, walletSpecs, type LoadWallet, type Operation,

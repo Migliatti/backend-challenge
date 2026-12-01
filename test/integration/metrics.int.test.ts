@@ -151,10 +151,11 @@ describe('metrics move with the scenarios they count', () => {
     expect((await scrapeMetrics(app)).get(rejected)).toBe(before + 1);
   });
 
-  test('every Wallet row lock is timed', async () => {
-    const before = (await scrapeMetrics(app)).get('wallet_lock_wait_seconds_count') ?? 0;
+  test('every Wallet row lock is timed, by the channel that waited for it', async () => {
+    const httpCount = 'wallet_lock_wait_seconds_count{channel="http"}';
+    const before = (await scrapeMetrics(app)).get(httpCount) ?? 0;
     const w = await createTestWallet(app, { amount: '10.00' });
     await submit(betBody(w, '1.00'), `k-${randomUUID()}`);
-    expect((await scrapeMetrics(app)).get('wallet_lock_wait_seconds_count')).toBeGreaterThan(before);
+    expect((await scrapeMetrics(app)).get(httpCount)).toBeGreaterThan(before);
   });
 });

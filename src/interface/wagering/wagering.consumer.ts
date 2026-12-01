@@ -3,13 +3,18 @@ import {
   SendMessageCommand, type Message, type SQSClient,
 } from '@aws-sdk/client-sqs';
 import { FailureCode, OutcomeClass, WageringError } from '../../domain/wagering/failure-code';
-import { failureCodeOf, parseTransaction, recordError, recordOutcome } from './wagering.controller';
+import { parseTransaction } from './wagering.parse';
 import { log } from '../../infrastructure/observability/logger';
 import { metrics } from '../../infrastructure/observability/metrics';
 import { correlationIdFrom, runWithLogContext, setLogContext } from '../../infrastructure/observability/correlation';
+import { levelFor, type ErrorClass } from '../../infrastructure/observability/error-class';
 import type { WageringRepository } from '../../infrastructure/wagering/wagering.repository';
+import { failureCodeOf, recordError, recordOutcome } from '../../infrastructure/wagering/wagering.outcome';
 
 export const CONSUMER_NAME = 'wager-transactions';
+
+/** Why a queue message is retried or moved to the DLQ: its body is not JSON, or the failure code of the error. */
+export type DeliveryReason = 'MALFORMED_JSON' | FailureCode;
 
 export interface ConsumerOptions {
   queueName: string;
@@ -115,7 +120,7 @@ export class WagerTransactionConsumer {
 
   private async handle(m: Message, queue: string, dlq: string): Promise<void> {
     let disposition: Disposition = 'ack';
-    let reason = 'NONE';
+    let reason: DeliveryReason | 'NONE' = 'NONE';
     try {
       const envelope = parseEnvelope(m.Body);
       const key = envelope.data?.idempotencyKey;
@@ -137,8 +142,8 @@ export class WagerTransactionConsumer {
     if (disposition === 'dlq') metrics.dlqMessages.inc({ reason });
     // A message moved to the DLQ is a permanent failure (error); one returned for another attempt is transient (warn).
     if (disposition !== 'ack') {
-      const errorClass = disposition === 'dlq' ? 'permanent' : 'transient';
-      log(errorClass === 'permanent' ? 'error' : 'warn', `sqs.${disposition}`, { disposition, attempt, failureCode: reason, errorClass });
+      const errorClass: ErrorClass = disposition === 'dlq' ? 'permanent' : 'transient';
+      log(levelFor(errorClass), `sqs.${disposition}`, { disposition, attempt, failureCode: reason, errorClass });
     }
     if (disposition === 'retry') {
       const delay = Math.min(this.backoffBaseMs * 2 ** (attempt - 1), 900_000);

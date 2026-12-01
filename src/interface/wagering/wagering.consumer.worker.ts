@@ -1,10 +1,9 @@
 import { Inject, Injectable, type OnApplicationBootstrap, type OnApplicationShutdown } from '@nestjs/common';
 import { SQSClient } from '@aws-sdk/client-sqs';
-import { randomUUID } from 'node:crypto';
 import type { AppConfig } from '../../config';
 import { APP_CONFIG } from '../../tokens';
 import { WageringRepository } from '../../infrastructure/wagering/wagering.repository';
-import { runWithLogContext } from '../../infrastructure/observability/correlation';
+import { runUnitOfWork } from '../../infrastructure/observability/correlation';
 import { log } from '../../infrastructure/observability/logger';
 import { errorClassOf, levelFor } from '../../infrastructure/observability/error-class';
 import { WagerTransactionConsumer } from './wagering.consumer';
@@ -26,7 +25,7 @@ export class WagerConsumerWorker implements OnApplicationBootstrap, OnApplicatio
     this.loop = (async () => {
       while (!this.stopped) {
         // A failed receive cycle is logged under its own id; the messages of a cycle carry theirs.
-        await runWithLogContext({ correlationId: randomUUID() }, () => this.consumer.pollOnce()).catch((error: unknown) => {
+        await runUnitOfWork(() => this.consumer.pollOnce(), (error) => {
           const errorClass = errorClassOf(error);
           log(levelFor(errorClass), 'sqs.cycle_failed', { errorClass });
           return new Promise((r) => setTimeout(r, 1000));

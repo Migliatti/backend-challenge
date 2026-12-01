@@ -4,12 +4,19 @@ import { OutboxMessage } from '../../domain/events/outbox-message';
 import { metrics } from '../observability/metrics';
 import { currentCorrelationId, runWithLogContext } from '../observability/correlation';
 import { log } from '../observability/logger';
+import { levelFor, type ErrorClass } from '../observability/error-class';
 import type { IntegrationEvent } from '../../domain/events/integration-event';
 import { randomUUID } from 'node:crypto';
 
 /** Where published events go. Must be safe to call twice for the same message. */
 export interface EventSink {
   publish(message: OutboxMessage): Promise<void>;
+}
+
+/** A claimed row: the message, and the correlation id its unit of work stored with it (log context only). */
+export interface ClaimedMessage {
+  readonly message: OutboxMessage;
+  readonly correlationId?: string;
 }
 
 type Exec = (q: string, p: unknown[]) => Promise<any[]>;
@@ -54,7 +61,7 @@ export class OutboxPublisher {
     this.leaseMs = opts.leaseMs ?? 30_000;
   }
 
-  async claim(now: Date = new Date()): Promise<OutboxMessage[]> {
+  async claim(now: Date = new Date()): Promise<ClaimedMessage[]> {
     const rows = await this.orm.em.getConnection().execute(
       `update outbox_messages set next_attempt_at = ?
        where id in (
@@ -65,14 +72,14 @@ export class OutboxPublisher {
       [new Date(now.getTime() + this.leaseMs), now, this.batchSize],
     );
     return rows
-      .map((r: any) =>
-        OutboxMessage.rehydrate({
+      .map((r: any) => ({
+        message: OutboxMessage.rehydrate({
           id: r.id, aggregateId: r.aggregate_id, eventType: r.event_type, payload: r.payload,
           occurredAt: new Date(r.occurred_at), attempts: r.attempts, nextAttemptAt: new Date(r.next_attempt_at),
-          correlationId: r.correlation_id ?? undefined,
         }),
-      )
-      .sort((a: OutboxMessage, b: OutboxMessage) => a.occurredAt.getTime() - b.occurredAt.getTime());
+        correlationId: r.correlation_id ?? undefined,
+      }))
+      .sort((a: ClaimedMessage, b: ClaimedMessage) => a.message.occurredAt.getTime() - b.message.occurredAt.getTime());
   }
 
   /**
@@ -93,9 +100,9 @@ export class OutboxPublisher {
   async publishBatch(now: Date = new Date()): Promise<number> {
     const conn = this.orm.em.getConnection();
     let published = 0;
-    for (const m of await this.claim(now)) {
+    for (const { message: m, correlationId } of await this.claim(now)) {
       // Each row is its own unit of work: its lines carry the correlation id it was written under and its event id.
-      await runWithLogContext({ correlationId: m.correlationId ?? randomUUID(), messageId: m.id }, async () => {
+      await runWithLogContext({ correlationId: correlationId ?? randomUUID(), messageId: m.id }, async () => {
         try {
           await this.sink.publish(m);
           m.markPublished(new Date());
@@ -109,8 +116,9 @@ export class OutboxPublisher {
           await conn.execute(`update outbox_messages set attempts = ?, next_attempt_at = ? where id = ?`, [
             m.attempts, m.nextAttemptAt, m.id,
           ]);
-          // Publishing is retried with backoff, so a failure is transient.
-          log('warn', 'outbox.publish_failed', { eventType: m.eventType, errorClass: 'transient', attempts: m.attempts });
+          // Publishing is retried with backoff, so a failure is transient by definition.
+          const errorClass: ErrorClass = 'transient';
+          log(levelFor(errorClass), 'outbox.publish_failed', { eventType: m.eventType, errorClass, attempts: m.attempts });
         }
       });
     }

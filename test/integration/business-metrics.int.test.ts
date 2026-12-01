@@ -8,7 +8,7 @@ import { WageringRepository } from '../../src/infrastructure/wagering/wagering.r
 import { OutboxPublisher, type EventSink } from '../../src/infrastructure/outbox/outbox.publisher';
 import type { OutboxMessage } from '../../src/domain/events/outbox-message';
 import { WagerTransactionConsumer } from '../../src/interface/wagering/wagering.consumer';
-import { createPendingReferenceReprocessor } from '../../src/app.factory';
+import { createPendingReferenceReprocessor, createPendingReferenceRepository } from '../../src/app.factory';
 import {
   assertLedgerInvariant, createTestQueues, createTestWallet, startApp, testConfig, type RunningApp, type TestWallet,
 } from '../harness';
@@ -149,7 +149,7 @@ describe('HTTP channel', () => {
       });
       expect(res.status).toBe(503);
       const after = await expose();
-      expect(sample(after, 'wallet_lock_timeouts_total') - sample(before, 'wallet_lock_timeouts_total')).toBe(1);
+      expect(sample(after, 'wallet_lock_timeouts_total', { channel: 'http' }) - sample(before, 'wallet_lock_timeouts_total', { channel: 'http' })).toBe(1);
       expect(sample(after, 'wager_errors_total', { channel: 'http', failure_code: 'TEMPORARILY_UNAVAILABLE' }))
         .toBeGreaterThan(sample(before, 'wager_errors_total', { channel: 'http', failure_code: 'TEMPORARILY_UNAVAILABLE' }));
     } finally {
@@ -264,7 +264,7 @@ describe('PENDING_REFERENCE worker', () => {
    * by the sweep under test. One lookup is the whole budget here: a due reversal expires on it.
    */
   async function expireLeftovers() {
-    const reprocessor = createPendingReferenceReprocessor(orm, testConfig({ PENDING_REFERENCE_MAX_ATTEMPTS: '1' }));
+    const reprocessor = createPendingReferenceReprocessor(createPendingReferenceRepository(orm, testConfig({ PENDING_REFERENCE_MAX_ATTEMPTS: '1' })), testConfig({ PENDING_REFERENCE_MAX_ATTEMPTS: '1' }));
     while ((await reprocessor.runOnce(new Date(Date.now() + 60_000))) > 0);
   }
 
@@ -275,7 +275,7 @@ describe('PENDING_REFERENCE worker', () => {
       ...betBody(w, '10.00'), kind: 'REFUND', referenceExternalTransactionId: randomUUID(),
     }, `k-${randomUUID()}`);
     expect(res.status).toBe(202);
-    const reprocessor = createPendingReferenceReprocessor(orm, testConfig({ PENDING_REFERENCE_MAX_ATTEMPTS: '1' }));
+    const reprocessor = createPendingReferenceReprocessor(createPendingReferenceRepository(orm, testConfig({ PENDING_REFERENCE_MAX_ATTEMPTS: '1' })), testConfig({ PENDING_REFERENCE_MAX_ATTEMPTS: '1' }));
     const d = await measure(async () => { await reprocessor.runOnce(new Date(Date.now() + 60_000)); });
     expect(d('pending_reference_expired_total')).toBe(1);
     expect(d('pending_reference_attempts_total')).toBe(1);
@@ -292,9 +292,9 @@ describe('PENDING_REFERENCE worker', () => {
     }, `k-${randomUUID()}`);
     const release = await holdWalletLock(w.walletId);
     try {
-      const reprocessor = createPendingReferenceReprocessor(orm, { ...testConfig(), wagerLockTimeoutMs: 300 });
+      const reprocessor = createPendingReferenceReprocessor(createPendingReferenceRepository(orm, { ...testConfig(), wagerLockTimeoutMs: 300 }), { ...testConfig(), wagerLockTimeoutMs: 300 });
       const d = await measure(async () => { await reprocessor.runOnce(new Date(Date.now() + 60_000)); });
-      expect(d('wallet_lock_timeouts_total')).toBe(1);
+      expect(d('wallet_lock_timeouts_total', { channel: 'worker' })).toBe(1);
       expect(d('pending_reference_transient_errors_total')).toBe(1);
       expect(d('pending_reference_expired_total')).toBe(0);
     } finally {

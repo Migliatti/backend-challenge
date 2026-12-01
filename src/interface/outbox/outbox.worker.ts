@@ -5,10 +5,9 @@ import type { AppConfig } from '../../config';
 import { APP_CONFIG } from '../../tokens';
 import { OutboxPublisher, SqsEventSink } from '../../infrastructure/outbox/outbox.publisher';
 import { GAUGE_SAMPLE_MS, schedulePeriodic } from '../../infrastructure/observability/periodic';
-import { runWithLogContext } from '../../infrastructure/observability/correlation';
+import { runUnitOfWork } from '../../infrastructure/observability/correlation';
 import { log } from '../../infrastructure/observability/logger';
 import { errorClassOf, levelFor } from '../../infrastructure/observability/error-class';
-import { randomUUID } from 'node:crypto';
 
 /**
  * Polls the outbox every `outboxPollMs` (0 disables). Safe to run on many instances.
@@ -42,12 +41,10 @@ export class OutboxWorker implements OnApplicationBootstrap, OnApplicationShutdo
     if (this.stopped) return;
     this.timer = setTimeout(() => {
       // A batch is a unit of work of its own; each row inside runs under its own correlation id.
-      this.running = runWithLogContext({ correlationId: randomUUID() }, () => this.publisher.publishBatch())
-        .catch((error: unknown) => {
-          const errorClass = errorClassOf(error);
-          log(levelFor(errorClass), 'outbox.batch_failed', { errorClass });
-        })
-        .finally(() => this.schedule());
+      this.running = runUnitOfWork(() => this.publisher.publishBatch(), (error) => {
+        const errorClass = errorClassOf(error);
+        log(levelFor(errorClass), 'outbox.batch_failed', { errorClass });
+      }).finally(() => this.schedule());
     }, this.config.outboxPollMs);
   }
 }

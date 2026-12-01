@@ -220,6 +220,7 @@ Enquanto pendente, `GET` da transação mostra `referenceAttempts` e `nextRefere
 | `wallet_ledger_entries` | `unique (wallet_id, seq)` + trigger de `seq` | ordem contínua e única por Wallet (ADR 0008) |
 | `wallet_ledger_entries` | triggers de `UPDATE`, `DELETE`, `TRUNCATE` | ledger imutável |
 | `outbox_messages` | `attempts >= 0`; índice parcial em `next_attempt_at where published_at is null` | contador válido; varredura de pendentes barata |
+| `outbox_messages` | coluna `correlation_id varchar(128)`, nula | não é invariante: guarda o id de correlação da unidade de trabalho que gravou o evento, para o publisher logar o mesmo id da API. Fica fora do payload e do domínio (só infraestrutura); linhas anteriores à migração têm `null` |
 | `inbox_messages` | PK `(consumer_name, message_id)` | redelivery não reaplica o efeito |
 
 **Migrations.** Versionadas e reversíveis (`bun run migration:up` e os `down()`). Um `down()` nunca apaga linhas de auditoria: `Migration20261201120000` e `Migration20261201130000` falham quando reverter exigiria apagar dados. `test/integration/migrations.int.test.ts` cobre up → down → up e a reversão completa.
@@ -257,9 +258,11 @@ Interpretações adotadas, com o motivo. Cada uma aparece também na história 3
 
 Campos em `correlationId`: o `X-Correlation-Id` recebido é respeitado quando seguro (`^[A-Za-z0-9._:-]{1,128}$`), senão um UUID é gerado; ele é devolvido na resposta. No consumidor SQS, o `correlationId` é o `messageId` do envelope do produtor. Na outbox, é o id gravado na linha pela unidade de trabalho que a escreveu, então o publisher loga o mesmo id da API.
 
+**Exceção ao `messageId`.** A #48 pede `messageId` em toda linha de worker. As linhas com mensagem de origem o carregam: o consumidor SQS (id da mensagem SQS, ou o `messageId` do envelope como `correlationId`) e o publisher da outbox (id do evento). As tentativas do pending-worker não têm mensagem: a transação é lida da tabela, não de uma fila. Essas linhas são identificadas pelo `transactionId` e pelo `walletId` do contexto, e o `messageId` fica ausente. Nenhum id é inventado para preencher o campo.
+
 **Redação.** As chaves `amount`, `money`, `balance`, `balanceBefore`, `balanceAfter`, `body` e `payload` são substituídas por `[Redacted]` em qualquer profundidade. Mensagens de erro de domínio não carregam valores. A reconciliação loga só o sinal da diferença.
 
-**Nível.** `LOG_LEVEL` (padrão `info`). A classe do erro (`errorClass`) define o nível de falhas: `client` (requisição com problema: validação, id desconhecido, conflito de chave, rejeição de negócio) e `transient` logam em `warn`; `permanent` loga em `error`. Sucessos e replays são `info`.
+**Nível.** `LOG_LEVEL` (padrão `info`). A classe do erro (`errorClass`, tipo `ErrorClass`) define o nível de falhas: `client` (requisição com problema: validação, id desconhecido, conflito de chave, rejeição de negócio) e `transient` logam em `warn`; `permanent` loga em `error`. Sucessos e replays são `info`. Todo log de falha passa por `errorClassOf` e `levelFor` (`src/infrastructure/observability/error-class.ts`). Duas fontes têm classe fixa, e não derivada do erro: a disposição da fila (retentativa é `transient`, DLQ é `permanent`) e a publicação da outbox (uma falha é sempre retentada, logo `transient`). A divergência de reconciliação loga em `error` sem `errorClass`, porque nada é classificado.
 
 **Catálogo de mensagens de log**
 
@@ -275,34 +278,36 @@ Campos em `correlationId`: o `X-Correlation-Id` recebido é respeitado quando se
 | `outbox.publish_failed` | warn | tentativa de publicação falhou; será repetida |
 | `outbox.batch_failed` | warn ou error | falha ao processar um lote da outbox |
 | `pending_reference.attempt_failed` | warn ou error | uma busca de referência falhou |
-| `pending_reference.sweep_failed` | error | erro permanente numa varredura do pending-worker |
-| `reconciliation.divergence` | error | saldo armazenado diferente do ledger |
+| `pending_reference.sweep_failed` | warn ou error | erro numa varredura do pending-worker (`errorClass`; só a classe é logada, nunca a mensagem) |
+| `reconciliation.divergence` | error | saldo armazenado diferente do ledger (sem `errorClass`) |
 
 **Métricas.** `GET /metrics` em todos os papéis, no formato de texto do Prometheus, com as métricas padrão do processo (CPU, memória, event loop). As métricas da aplicação são declaradas em um único catálogo (`src/infrastructure/observability/metrics.ts`). Rótulos permitidos: `channel` (`http`, `sqs`, `worker`), `kind`, `status`, `failure_code`, `reason`, `result` e `role`. Nenhum id de entidade é rótulo.
 
 | Métrica | Tipo | Rótulos | Descrição |
 |---|---|---|---|
 | `wager_transactions_total` | counter | channel, kind, status, failure_code | transações resolvidas |
-| `wager_errors_total` | counter | channel, failure_code | submissões que falharam sem resultado de transação |
+| `wager_errors_total` † | counter | channel, failure_code | submissões que falharam sem resultado de transação |
 | `idempotent_replays_total` | counter | channel | Replays |
 | `inbox_duplicates_total` | counter | channel | mensagens já presentes na inbox |
 | `idempotency_conflicts_total` | counter | channel | chaves reusadas com outro payload |
 | `consumer_retries_total` | counter | reason | mensagens devolvidas para nova tentativa |
 | `dlq_messages_total` | counter | reason | mensagens movidas para a DLQ |
-| `wallet_lock_wait_seconds` | histogram | — | tempo esperando o lock de Wallet |
-| `wallet_lock_timeouts_total` | counter | — | esperas de lock que estouraram o timeout |
+| `wallet_lock_wait_seconds` | histogram | channel | tempo esperando o lock de Wallet, por canal que esperou (`http`, `sqs`, `worker`) |
+| `wallet_lock_timeouts_total` | counter | channel | esperas de lock que estouraram o timeout, por canal |
 | `wager_processing_duration_seconds` | histogram | channel, kind | tempo de processamento de uma submissão |
 | `outbox_pending_events` | gauge | — | eventos não publicados (amostrado pelo papel `outbox`, a cada 1 s) |
 | `outbox_lag_seconds` | gauge | — | idade do evento não publicado mais antigo |
 | `outbox_publish_attempts_total` | counter | result | tentativas de publicação (`published`, `failed`) |
 | `pending_reference_transactions` | gauge | — | transações `PENDING_REFERENCE` (amostrado pelo `pending-worker`) |
 | `pending_reference_attempts_total` | counter | — | buscas de referência |
-| `pending_reference_retries_total` | counter | — | buscas que não acharam a referência e reagendaram |
+| `pending_reference_retries_total` † | counter | — | buscas que não acharam a referência e reagendaram |
 | `pending_reference_expired_total` | counter | — | pendentes desistidos após a política |
-| `pending_reference_lease_lost_total` | counter | — | claims descartados porque o lease expirou |
-| `pending_reference_transient_errors_total` | counter | — | linhas desfeitas por erro transitório, sem consumir tentativa |
-| `wallet_reconciliations_total` | counter | — | reconciliações executadas |
+| `pending_reference_lease_lost_total` † | counter | — | claims descartados porque o lease expirou |
+| `pending_reference_transient_errors_total` † | counter | — | linhas desfeitas por erro transitório, sem consumir tentativa |
+| `wallet_reconciliations_total` † | counter | — | reconciliações executadas |
 | `wallet_reconciliation_divergence_total` | counter | — | reconciliações com divergência |
+
+† Extras: métricas úteis à operação que não estão na lista do spec. As demais constam do spec (histórias 11 a 19). O catálogo declara as extras do mesmo jeito, e `metrics.test.ts` confere que são exatamente estas.
 
 Os valores são por instância e não se agregam sozinhos entre réplicas: a agregação é do scraper (Prometheus). Métricas nunca são fonte de verdade financeira.
 

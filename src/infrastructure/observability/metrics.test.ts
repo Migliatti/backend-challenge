@@ -24,6 +24,15 @@ const SPEC_METRICS: readonly MetricName[] = [
   'wallet_reconciliation_divergence_total',
 ];
 
+/** Metrics the operator needs beyond the spec's list (ARCHITECTURE.md marks them as extras). */
+const EXTRA_METRICS: readonly MetricName[] = [
+  'wager_errors_total',
+  'wallet_reconciliations_total',
+  'pending_reference_retries_total',
+  'pending_reference_lease_lost_total',
+  'pending_reference_transient_errors_total',
+];
+
 describe('metric catalog', () => {
   test('declares every metric of stories 11 to 19 under its spec name', () => {
     for (const name of SPEC_METRICS) expect(CATALOG[name]).toBeDefined();
@@ -43,6 +52,20 @@ describe('metric catalog', () => {
       ['channel', 'failure_code', 'kind', 'reason', 'result', 'role', 'status'],
     );
   });
+
+  test('wallet lock waits and timeouts are labelled by channel, so contention is attributable', () => {
+    expect(CATALOG.wallet_lock_wait_seconds.labels).toEqual(['channel']);
+    expect(CATALOG.wallet_lock_timeouts_total.labels).toEqual(['channel']);
+  });
+
+  test('the extras beyond the spec are declared, and are not spec metrics', () => {
+    for (const name of EXTRA_METRICS) {
+      expect(CATALOG[name]).toBeDefined();
+      expect(SPEC_METRICS).not.toContain(name);
+    }
+    expect(Object.keys(CATALOG).filter((name) => !SPEC_METRICS.includes(name as MetricName)).sort())
+      .toEqual([...EXTRA_METRICS].sort());
+  });
 });
 
 describe('Metrics exposes its instruments in Prometheus text format', () => {
@@ -57,6 +80,16 @@ describe('Metrics exposes its instruments in Prometheus text format', () => {
     expect(text).toContain(
       'wager_transactions_total{channel="http",kind="BET",status="REJECTED",failure_code="INSUFFICIENT_FUNDS"} 1',
     );
+  });
+
+  test('wallet lock metrics expose their channel label', async () => {
+    const r = new Registry();
+    const m = createMetrics(r);
+    m.walletLockWait.observe({ channel: 'worker' }, 0.5);
+    m.walletLockTimeouts.inc({ channel: 'http' });
+    const text = await r.metrics();
+    expect(text).toContain('wallet_lock_wait_seconds_count{channel="worker"} 1');
+    expect(text).toContain('wallet_lock_timeouts_total{channel="http"} 1');
   });
 
   test('gauges report their last value', async () => {

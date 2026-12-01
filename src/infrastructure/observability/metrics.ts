@@ -61,13 +61,13 @@ export const CATALOG = {
   },
   wallet_lock_wait_seconds: {
     type: 'histogram',
-    help: 'Time spent waiting for a Wallet row lock.',
-    labels: [],
+    help: 'Time spent waiting for a Wallet row lock, by channel.',
+    labels: ['channel'],
   },
   wallet_lock_timeouts_total: {
     type: 'counter',
-    help: 'Wallet row lock waits that ended in a lock timeout.',
-    labels: [],
+    help: 'Wallet row lock waits that ended in a lock timeout, by channel.',
+    labels: ['channel'],
   },
   wager_processing_duration_seconds: {
     type: 'histogram',
@@ -163,8 +163,8 @@ export function createMetrics(target: Registry) {
     idempotencyConflicts: counter<'channel'>('idempotency_conflicts_total'),
     consumerRetries: counter<'reason'>('consumer_retries_total'),
     dlqMessages: counter<'reason'>('dlq_messages_total'),
-    walletLockWait: histogram('wallet_lock_wait_seconds'),
-    walletLockTimeouts: counter('wallet_lock_timeouts_total'),
+    walletLockWait: histogram<'channel'>('wallet_lock_wait_seconds'),
+    walletLockTimeouts: counter<'channel'>('wallet_lock_timeouts_total'),
     wagerProcessingDuration: histogram<'channel' | 'kind'>('wager_processing_duration_seconds'),
     outboxPendingEvents: gauge('outbox_pending_events'),
     outboxLagSeconds: gauge('outbox_lag_seconds'),

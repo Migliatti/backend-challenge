@@ -73,7 +73,7 @@ describe('log context of each role, on the real processes', () => {
 
     const out = await api.stdout();
     expect(lines(out).find((l) => l.msg === 'reconciliation.divergence')).toMatchObject({
-      level: 'error', walletId: w.walletId, consistent: false, differenceSign: 'negative', errorClass: 'permanent',
+      level: 'error', walletId: w.walletId, consistent: false, differenceSign: 'negative',
     });
     // The wallet id is removed first: its hex digits could spell an amount by chance.
     const withoutIds = out.split(w.walletId).join('');

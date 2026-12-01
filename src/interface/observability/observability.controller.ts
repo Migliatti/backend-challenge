@@ -50,10 +50,9 @@ export class ObservabilityController {
     metrics.walletReconciliations.inc();
     if (!consistent) {
       metrics.walletReconciliationDivergence.inc();
-      // The sign of the difference only: the balances and the amount never reach the log.
+      // The sign of the difference only: the balances and the amount never reach the log. No errorClass: nothing is classified.
       log('error', 'reconciliation.divergence', {
-        walletId, consistent, checkedEntries, errorClass: 'permanent',
-        differenceSign: stored > calculated ? 'positive' : 'negative',
+        walletId, consistent, checkedEntries, differenceSign: stored > calculated ? 'positive' : 'negative',
       });
     }
     return {

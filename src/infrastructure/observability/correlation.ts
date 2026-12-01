@@ -27,6 +27,14 @@ export function runWithLogContext<T>(context: LogContext, fn: () => T): T {
   return store.run({ ...context }, fn);
 }
 
+/**
+ * Runs `work` as a unit of work of its own, under a fresh correlation id, and hands its failure to
+ * `onFailure`. Resolves once the failure is handled, so a caller can await a back-off.
+ */
+export async function runUnitOfWork(work: () => Promise<unknown>, onFailure: (error: unknown) => unknown): Promise<void> {
+  await runWithLogContext({ correlationId: randomUUID() }, work).catch(onFailure);
+}
+
 export function currentCorrelationId(): string | undefined {
   return store.getStore()?.correlationId;
 }
