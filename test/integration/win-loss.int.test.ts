@@ -91,3 +91,57 @@ describe('POST /wagering/transactions (WIN/LOSS)', () => {
     }
   });
 });
+
+describe('POST /wagering/transactions (WIN with reference)', () => {
+  async function placeBet(w: { walletId: string; playerId: string }, roundId = 'round-1') {
+    const b = { ...body(w, 'BET', '40.00'), roundId };
+    const res = await submit(b, 'bet-' + b.externalTransactionId);
+    return { ...b, json: await res.json() };
+  }
+  const winReferencing = (w: { walletId: string; playerId: string }, ref: { externalTransactionId: string }, roundId = 'round-1') => ({
+    ...body(w, 'WIN', '60.00'), roundId, referenceExternalTransactionId: ref.externalTransactionId,
+  });
+
+  test('WIN referencing a PROCESSED BET of the same Round credits once and links the BET', async () => {
+    const w = await newWallet('100.00');
+    const bet = await placeBet(w);
+    const win = winReferencing(w, bet);
+    const res = await submit(win, 'win-ref-' + win.externalTransactionId);
+    expect(res.status).toBe(200);
+    const out = await res.json();
+    expect(out).toMatchObject({ status: 'PROCESSED', balance: { amount: '120.00' } });
+    const [row] = await sql('select reference_transaction_id from wager_transactions where id = ?', [out.transactionId]);
+    expect(row!.reference_transaction_id).toBe(bet.json.transactionId);
+    expect(await walletOf(w.walletId)).toMatchObject({ balance: { amount: '120.00' } });
+  });
+
+  test('WIN whose reference has not arrived is PENDING_REFERENCE (202) and moves no balance', async () => {
+    const w = await newWallet('100.00');
+    const win = winReferencing(w, { externalTransactionId: randomUUID() });
+    const res = await submit(win, 'win-pend-' + win.externalTransactionId);
+    expect(res.status).toBe(202);
+    expect(await res.json()).toMatchObject({ status: 'PENDING_REFERENCE' });
+    expect(await walletOf(w.walletId)).toMatchObject({ balance: { amount: '100.00' } });
+  });
+
+  test('WIN referencing a WIN is REFERENCE_KIND_INVALID (422) with no balance change', async () => {
+    const w = await newWallet('100.00');
+    const win1 = body(w, 'WIN', '10.00');
+    expect((await submit(win1, 'win1-' + win1.externalTransactionId)).status).toBe(200);
+    const win2 = winReferencing(w, win1);
+    const res = await submit(win2, 'win2-' + win2.externalTransactionId);
+    expect(res.status).toBe(422);
+    expect(await res.json()).toMatchObject({ status: 'REJECTED', failureCode: 'REFERENCE_KIND_INVALID' });
+    expect(await walletOf(w.walletId)).toMatchObject({ balance: { amount: '110.00' } });
+  });
+
+  test('WIN referencing a BET of another Round is REFERENCE_MISMATCH (422)', async () => {
+    const w = await newWallet('100.00');
+    const bet = await placeBet(w, 'round-1');
+    const win = winReferencing(w, bet, 'round-2');
+    const res = await submit(win, 'win-round-' + win.externalTransactionId);
+    expect(res.status).toBe(422);
+    expect(await res.json()).toMatchObject({ status: 'REJECTED', failureCode: 'REFERENCE_MISMATCH' });
+    expect(await walletOf(w.walletId)).toMatchObject({ balance: { amount: '60.00' } });
+  });
+});

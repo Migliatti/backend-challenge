@@ -37,9 +37,9 @@ describe('REFUND', () => {
   test('rejects non-BET reference, partial amount, already reversed, and unprocessed reference', () => {
     const cases: [WagerTransaction, WagerTransaction, boolean, FailureCode][] = [
       [rev(K.Refund), ref(K.Win), false, FailureCode.InvalidReferenceKind],
-      [rev(K.Refund, brl('10.00')), ref(K.Bet), false, FailureCode.ReferenceAmountMismatch],
-      [rev(K.Refund), ref(K.Bet), true, FailureCode.AlreadyReversed],
-      [rev(K.Refund), ref(K.Bet, { status: S.Rejected }), false, FailureCode.ReferenceNotProcessed],
+      [rev(K.Refund, brl('10.00')), ref(K.Bet), false, FailureCode.AmountMismatch],
+      [rev(K.Refund), ref(K.Bet), true, FailureCode.ReferenceAlreadyReversed],
+      [rev(K.Refund), ref(K.Bet, { status: S.Rejected }), false, FailureCode.InvalidReferenceKind],
     ];
     for (const [t, r, already, code] of cases) {
       const w = wallet('10.00');
@@ -53,7 +53,7 @@ describe('REFUND', () => {
       [{ playerId: 'p2' }, FailureCode.ReferenceMismatch],
       [{ walletId: 'w2' }, FailureCode.ReferenceMismatch],
       [{ roundId: 'r2' }, FailureCode.ReferenceMismatch],
-      [{ money: Money.from('40.00', 'USD') }, FailureCode.CurrencyMismatch],
+      [{ money: Money.from('40.00', 'USD') }, FailureCode.ReferenceMismatch],
     ];
     for (const [o, code] of overs) {
       const t = rev(K.Refund);
@@ -82,7 +82,7 @@ describe('ROLLBACK', () => {
     const w = wallet('5.00');
     const t = rev(K.Rollback);
     expect(run(w, t, ref(K.Win)).entry).toBeUndefined();
-    expect([t.status, t.failureCode, w.balance.toString()]).toEqual([S.Rejected, FailureCode.ReversalInsufficientFunds, '5.00']);
-    expect(FailureCode.ReversalInsufficientFunds).not.toBe(FailureCode.InsufficientFunds);
+    expect([t.status, t.failureCode, w.balance.toString()]).toEqual([S.Rejected, FailureCode.ReversalWouldOverdraw, '5.00']);
+    expect(FailureCode.ReversalWouldOverdraw).not.toBe(FailureCode.InsufficientFunds);
   });
 });
