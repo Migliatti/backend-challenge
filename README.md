@@ -753,13 +753,14 @@ Pré-requisitos: Bun 1.x e Docker (Compose v2).
 
 ```bash
 bun install
-cp .env.example .env            # opcional: portas do host (APP_PORT, POSTGRES_PORT, LOCALSTACK_PORT)
-docker compose up -d --build    # app + PostgreSQL + LocalStack (filas wager-transactions*.fifo criadas no init)
-curl localhost:3000/health/live
-curl localhost:3000/health/ready   # 200 só com PostgreSQL e SQS alcançáveis, senão 503
+cp .env.example .env            # opcional: portas do host (POSTGRES_PORT, LOCALSTACK_PORT)
+docker compose up -d --build    # migrate (one-shot: aplica migrations e sai) + app + PostgreSQL + LocalStack (filas wager-transactions*.fifo, tópico SNS wagering-events e fila de teste criados no init)
+API=$(docker compose port app 3000)   # a API publica porta efêmera (cada réplica tem a sua)
+curl http://$API/health/live
+curl http://$API/health/ready   # 200 só com PostgreSQL e SQS alcançáveis, senão 503
 ```
 
-Migrations (MikroORM, versionadas e reversíveis, em `src/database/migrations`):
+Migrations (MikroORM, versionadas e reversíveis, em `src/infrastructure/database/migrations`):
 
 ```bash
 bun run migration:up
@@ -767,16 +768,77 @@ bun run migration:down          # reverte a última; `bun run migration:down all
 bun run migration:create <nome>
 ```
 
+Com Compose, as migrations rodam no serviço `migrate` (one-shot, `docker-compose.yml`); o `app` só sobe depois que ele termina com sucesso, então réplicas nunca disputam a criação do schema.
+
 Testes (integração contra containers reais, sem mocks):
 
 ```bash
 bun run typecheck
-bun run test:unit   # só src/**/*.test.ts, sem containers
-bun run test:int    # sobe postgres + localstack (compose --wait), roda test/, derruba com down -v mesmo em falha
-bun test            # = test:unit && test:int  (use `bun run test`)
+bun run test:unit         # src/**/*.test.ts (inclui a checagem de camadas), sem containers
+bun run test:int          # test/integration/: postgres + localstack (compose.test.yml), derruba com down -v mesmo em falha
+bun run test:concurrency  # test/concurrency/: mesmo stack, suíte de concorrência
+bun run test               # = test:unit && test:int && test:concurrency
 # stacks paralelas: COMPOSE_PROJECT_NAME=x POSTGRES_PORT=15445 LOCALSTACK_PORT=14579 bun run test:int
 ```
 
-Sem containers, os testes de integração falham logo com uma mensagem pedindo `bun run test:int`. O CI (`.github/workflows/ci.yml`) roda typecheck, `test:unit` e `test:int` a cada push.
+Sem containers, os testes de integração falham logo com uma mensagem pedindo `bun run test:int`. O CI (`.github/workflows/ci.yml`) roda typecheck, `test:unit`, `test:int` e `test:concurrency` a cada push.
+
+Configuração inválida (`ROLE` desconhecido, `DATABASE_URL` que não é postgres, porta ou nome de fila FIFO malformados) faz o processo sair com código não-zero no boot, listando todos os problemas.
+
+### Configuração (variáveis de ambiente)
+
+Lidas em `src/config.ts`; os padrões servem ao desenvolvimento local.
+
+| Variável | Padrão | Papel |
+|---|---|---|
+| `ROLE` | `api` | Papel do processo: `api`, `consumer`, `outbox` ou `pending-worker`. É o único seletor de módulo: não há interruptor separado para consumir SQS. |
+| `PORT` | `3000` | Porta pública; só o papel `api` a liga. |
+| `OPS_PORT` | `3001` | Porta de health e métricas dos papéis de worker. |
+| `DATABASE_URL` | `postgres://app:app@localhost:$POSTGRES_PORT/wagering` | `postgres://` ou `postgresql://`. Erros não ecoam a URL (ela pode carregar credenciais). |
+| `AWS_REGION` | `us-east-1` | Região do SQS. |
+| `SQS_ENDPOINT` | `http://localhost:$LOCALSTACK_PORT` | `http://` ou `https://`; LocalStack em desenvolvimento. |
+| `SQS_QUEUE_NAME` | `wager-transactions.fifo` | Nome da fila FIFO de transações (consumida pelo papel `consumer`). |
+| `SQS_DLQ_NAME` | `wager-transactions-dlq.fifo` | Nome da DLQ FIFO da fila de transações. |
+| `SQS_EVENTS_QUEUE_NAME` | `wallet-events.fifo` | Nome da fila FIFO de eventos de wallet. |
+| `SQS_MAX_ATTEMPTS` | `5` | Tentativas de uma mensagem com falha transitória ou não classificada antes de ir para a DLQ. |
+| `READY_TIMEOUT_MS` | `3000` | Orçamento de cada checagem de dependência em `GET /health/ready`. |
+| `OUTBOX_POLL_MS` | `1000` | Intervalo de publicação do outbox (papel `outbox`). |
+| `PENDING_REFERENCE_POLL_MS` | `1000` | Intervalo do reprocessamento de `PENDING_REFERENCE` (papel `pending-worker`; `0` desliga). |
+
+**Filas por nome, não por URL.** As variáveis `SQS_*_NAME` recebem nomes de fila, validados como FIFO (`*.fifo`). A URL de cada fila não é configurada: o processo a resolve a partir do nome com `GetQueueUrl` sobre o `SQS_ENDPOINT`, na hora do uso (consumidor, publicação do outbox e a checagem da fila principal em `/health/ready`). Assim o mesmo ambiente sobe com LocalStack ou SQS real trocando só o endpoint, e a URL nunca fica desatualizada em relação ao nome. Trade-off: cada uso resolve a URL de novo (uma chamada extra ao SQS por operação; em `/health/ready`, dentro do `READY_TIMEOUT_MS`).
+
+### Papéis (`ROLE`)
+
+Um único código; o papel escolhido por `ROLE` define qual módulo sobe (ADR 0003). Todo papel expõe `GET /health/live`, `GET /health/ready` e `GET /metrics`.
+
+| `ROLE` | Função | Porta de health e métricas | Porta no host |
+|---|---|---|---|
+| `api` | API HTTP pública (wallets, transações, consultas, reconciliação) | `PORT` (3000) | efêmera: `docker compose port app 3000` |
+| `consumer` | Consome `wager-transactions.fifo` | `OPS_PORT` (3001) | nenhuma |
+| `outbox` | Publica os eventos do outbox | `OPS_PORT` (3001) | nenhuma |
+| `pending-worker` | Reprocessa transações `PENDING_REFERENCE` | `OPS_PORT` (3001) | nenhuma |
+
+Nenhum papel fixa porta no host: a API publica uma porta efêmera por réplica e papéis de worker não publicam porta alguma (só `OPS_PORT` interna), então réplicas não colidem. Escala de qualquer papel:
+
+```bash
+docker compose up -d --wait --scale app=3 --scale consumer=3 --scale outbox=3 --scale pending-worker=3
+```
+
+Comandos úteis de processo único (fora do Compose):
+
+```bash
+ROLE=consumer OPS_PORT=3001 bun run start   # worker; PORT é ignorada
+ROLE=api PORT=3000 bun run start            # API HTTP
+```
+
+**Helper multi-processo dos testes** (`test/processes.ts`): `spawnRole(role, cfg)` sobe um processo `bun` real do papel e só retorna quando `GET /health/ready` responde 200; `spawnRoles(role, n, cfg)` faz o mesmo para N réplicas, com portas distintas garantidas dentro do processo de teste. `handle.stop('SIGTERM')` encerra limpo (esperado: saída 0 ou sinal SIGTERM) e `handle.stop('SIGKILL')` simula crash. `stopAll()` encerra o que restar, em `afterEach`:
+
+```ts
+const replicas = await spawnRoles('consumer', 3, testConfig());
+await replicas[0]!.stop('SIGKILL');   // crash de uma réplica
+await stopAll();                      // afterEach
+```
+
+Smoke test do helper: `test/integration/processes.int.test.ts` (3 processos chegam a `ready` e encerram com `SIGTERM`).
 
 **Regra dos testes de integração:** o ledger é append-only e não pode ser truncado, então os testes **não dependem de banco limpo** nem de ordem. Cada teste cria seus próprios dados com IDs únicos (`createTestWallet` em `test/harness.ts`) e toda asserção filtra pelos próprios IDs — nunca contar linhas globais. Testes que precisam de um schema próprio (ex.: `migrations.int.test.ts`) criam e removem um database descartável.

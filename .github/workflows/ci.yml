@@ -18,3 +18,5 @@ jobs:
       - run: bun run test:unit
       - name: Integration tests (Postgres + LocalStack via docker compose)
         run: bun run test:int
+      - name: Concurrency tests (Postgres + LocalStack via docker compose)
+        run: bun run test:concurrency

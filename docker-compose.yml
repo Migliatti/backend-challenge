@@ -1,5 +1,25 @@
-# Host ports are configurable so several stacks can run side by side:
-#   APP_PORT=13000 POSTGRES_PORT=15432 LOCALSTACK_PORT=14566 docker compose -p mystack up -d
+# Postgres and LocalStack host ports are configurable so several stacks can run side by side:
+#   POSTGRES_PORT=15432 LOCALSTACK_PORT=14566 docker compose -p mystack up -d
+#
+# One image, one service per role (ADR 0003). Scale any role with --scale, e.g.:
+#   docker compose up -d --wait --scale app=3 --scale consumer=3 --scale outbox=3 --scale pending-worker=3
+# No role pins a host port: api publishes an ephemeral one (find it with `docker compose port app 3000`),
+# and worker roles publish none (health and metrics stay on the internal OPS_PORT), so replicas never collide.
+x-app-env: &app-env
+  DATABASE_URL: postgres://app:app@postgres:5432/wagering
+  SQS_ENDPOINT: http://localstack:4566
+  AWS_REGION: us-east-1
+  AWS_ACCESS_KEY_ID: test
+  AWS_SECRET_ACCESS_KEY: test
+
+x-app-deps: &app-deps
+  migrate:
+    condition: service_completed_successfully
+  postgres:
+    condition: service_healthy
+  localstack:
+    condition: service_healthy
+
 services:
   postgres:
     image: postgres:16-alpine
@@ -18,32 +38,92 @@ services:
   localstack:
     image: localstack/localstack:3.8
     environment:
-      SERVICES: sqs
+      SERVICES: sqs,sns
       AWS_DEFAULT_REGION: us-east-1
     ports:
       - "${LOCALSTACK_PORT:-4566}:4566"
     volumes:
       - ./localstack/init-sqs.sh:/etc/localstack/init/ready.d/init-sqs.sh:ro
     healthcheck:
-      # Healthy only once the init script created both queues.
-      test: ["CMD-SHELL", "awslocal sqs get-queue-url --queue-name wager-transactions.fifo >/dev/null 2>&1"]
+      # Healthy only once the init script created the queues and the SNS subscription (its last step).
+      test: ["CMD-SHELL", "awslocal sns list-subscriptions --output text | grep -q wagering-events-test"]
       interval: 2s
       timeout: 5s
       retries: 60
 
-  app:
+  # One-shot: applies pending migrations, then exits. Every app replica waits for
+  # its successful exit, so replicas never race on schema creation.
+  migrate:
     build: .
+    command: ["bun", "run", "migration:up"]
+    restart: "no"
     environment:
-      PORT: 3000
       DATABASE_URL: postgres://app:app@postgres:5432/wagering
-      SQS_ENDPOINT: http://localstack:4566
-      AWS_REGION: us-east-1
-      AWS_ACCESS_KEY_ID: test
-      AWS_SECRET_ACCESS_KEY: test
-    ports:
-      - "${APP_PORT:-3000}:3000"
     depends_on:
       postgres:
         condition: service_healthy
-      localstack:
-        condition: service_healthy
+
+  # Public HTTP API (ROLE=api): the only role that binds PORT.
+  app:
+    build: .
+    environment:
+      <<: *app-env
+      ROLE: api
+      PORT: 3000
+    ports:
+      # Container port only: Docker picks a free host port per replica.
+      - "3000"
+    depends_on:
+      <<: *app-deps
+
+  # Worker roles: same image, ROLE selects the module; health and metrics on OPS_PORT.
+  consumer:
+    build: .
+    environment:
+      <<: *app-env
+      ROLE: consumer
+      OPS_PORT: 3001
+    healthcheck:
+      # Readiness, not liveness: a worker is healthy only while PostgreSQL and SQS answer.
+      # timeout covers the readiness budget (READY_TIMEOUT_MS, 3s by default) plus overhead.
+      test: ["CMD", "bun", "-e", "fetch('http://127.0.0.1:' + process.env.OPS_PORT + '/health/ready').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    depends_on:
+      <<: *app-deps
+
+  outbox:
+    build: .
+    environment:
+      <<: *app-env
+      ROLE: outbox
+      OPS_PORT: 3001
+    healthcheck:
+      # Readiness, not liveness: a worker is healthy only while PostgreSQL and SQS answer.
+      # timeout covers the readiness budget (READY_TIMEOUT_MS, 3s by default) plus overhead.
+      test: ["CMD", "bun", "-e", "fetch('http://127.0.0.1:' + process.env.OPS_PORT + '/health/ready').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    depends_on:
+      <<: *app-deps
+
+  pending-worker:
+    build: .
+    environment:
+      <<: *app-env
+      ROLE: pending-worker
+      OPS_PORT: 3001
+    healthcheck:
+      # Readiness, not liveness: a worker is healthy only while PostgreSQL and SQS answer.
+      # timeout covers the readiness budget (READY_TIMEOUT_MS, 3s by default) plus overhead.
+      test: ["CMD", "bun", "-e", "fetch('http://127.0.0.1:' + process.env.OPS_PORT + '/health/ready').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    depends_on:
+      <<: *app-deps

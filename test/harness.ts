@@ -16,7 +16,7 @@ import { ensureInfra } from './infra';
  * (e.g. `createTestWallet`) and filter every assertion by those IDs.
  */
 export function testConfig(): AppConfig {
-  return { ...loadConfig(), sqsReadyTimeoutMs: 1500, sqsConsumerEnabled: false };
+  return { ...loadConfig(), readyTimeoutMs: 1500 };
 }
 
 // Fail fast with a clear hint when containers are not running.
@@ -65,6 +65,18 @@ export async function startApp(config: AppConfig): Promise<RunningApp> {
   return { url: url.replace('[::1]', '127.0.0.1'), close: () => app.close() };
 }
 
+/** Scrapes GET /metrics (Prometheus text) into `name{labels}` -> value. */
+export async function scrapeMetrics(app: RunningApp): Promise<Map<string, number>> {
+  const text = await (await fetch(`${app.url}/metrics`)).text();
+  const samples = new Map<string, number>();
+  for (const line of text.split('\n')) {
+    if (!line || line.startsWith('#')) continue;
+    const at = line.lastIndexOf(' ');
+    samples.set(line.slice(0, at), Number(line.slice(at + 1)));
+  }
+  return samples;
+}
+
 export interface TestWallet {
   walletId: string;
   playerId: string;
@@ -101,7 +113,7 @@ export function withDatabase(databaseUrl: string, name: string): string {
  */
 export async function assertLedgerInvariant(databaseUrl = testConfig().databaseUrl): Promise<void> {
   const { MikroORM } = await import('@mikro-orm/postgresql');
-  const { ormConfig } = await import('../src/database/mikro-orm.config');
+  const { ormConfig } = await import('../src/infrastructure/database/mikro-orm.config');
   const orm = await MikroORM.init({ ...ormConfig(databaseUrl), connect: true });
   try {
     const drift = await orm.em.getConnection().execute(
