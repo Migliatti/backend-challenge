@@ -18,15 +18,15 @@ services:
   localstack:
     image: localstack/localstack:3.8
     environment:
-      SERVICES: sqs
+      SERVICES: sqs,sns
       AWS_DEFAULT_REGION: us-east-1
     ports:
       - "${LOCALSTACK_PORT:-4566}:4566"
     volumes:
       - ./localstack/init-sqs.sh:/etc/localstack/init/ready.d/init-sqs.sh:ro
     healthcheck:
-      # Healthy only once the init script created both queues.
-      test: ["CMD-SHELL", "awslocal sqs get-queue-url --queue-name wager-transactions.fifo >/dev/null 2>&1"]
+      # Healthy only once the init script created the queues and the SNS subscription (its last step).
+      test: ["CMD-SHELL", "awslocal sns list-subscriptions --output text | grep -q wagering-events-test"]
       interval: 2s
       timeout: 5s
       retries: 60

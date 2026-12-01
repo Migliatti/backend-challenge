@@ -1,8 +1,8 @@
-# Real PostgreSQL for the test suites (`bun run test:int`, `bun run test:concurrency`).
-# Separate from docker-compose.yml so the tests always reach a dedicated test
-# database, on a port that can be overridden per stack:
-#   COMPOSE_PROJECT_NAME=x POSTGRES_PORT=15445 docker compose -f compose.test.yml up -d --wait postgres
-# LocalStack still comes from docker-compose.yml; it moves here with spec 1.3.
+# Real PostgreSQL and LocalStack for the test suites (`bun run test:int`, `bun run test:concurrency`).
+# Separate from docker-compose.yml so the tests always reach dedicated test
+# infrastructure, on ports that can be overridden per stack:
+#   COMPOSE_PROJECT_NAME=x POSTGRES_PORT=15445 LOCALSTACK_PORT=14569 docker compose -f compose.test.yml up -d --wait postgres localstack
+# LocalStack is also declared in docker-compose.yml, with the same init script.
 services:
   postgres:
     image: postgres:16-alpine
@@ -17,3 +17,19 @@ services:
       interval: 2s
       timeout: 3s
       retries: 30
+
+  localstack:
+    image: localstack/localstack:3.8
+    environment:
+      SERVICES: sqs,sns
+      AWS_DEFAULT_REGION: us-east-1
+    ports:
+      - "${LOCALSTACK_PORT:-14566}:4566"
+    volumes:
+      - ./localstack/init-sqs.sh:/etc/localstack/init/ready.d/init-sqs.sh:ro
+    healthcheck:
+      # Healthy only once the init script created the queues and the SNS subscription (its last step).
+      test: ["CMD-SHELL", "awslocal sns list-subscriptions --output text | grep -q wagering-events-test"]
+      interval: 2s
+      timeout: 5s
+      retries: 60
