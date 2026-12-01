@@ -1,2 +1,5 @@
 node_modules
 .env
+
+# Load test reports (timestamped folders written by `bun run test:load`)
+reports/

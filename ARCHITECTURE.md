@@ -97,6 +97,8 @@ O `PendingReferenceWorker` (papel `pending-worker`) varre a cada `PENDING_REFERE
 
 Eventos de integração entram em `outbox_messages` na mesma transação da mudança financeira. O publisher reivindica lotes com `FOR UPDATE SKIP LOCKED` e um **lease** (avança `next_attempt_at` em 30s); se a instância morrer entre claim e publish, o lease expira e outra retoma. Entrega é at-least-once (consumidores devem deduplicar pelo id do evento); falhas fazem backoff via `attempts`/`next_attempt_at`.
 
+Cada estado terminal deixa um evento com a transação como agregado: `PROCESSED` → `WagerTransactionProcessed` (mais `WalletBalanceChanged` quando o lançamento move saldo), `REJECTED` → `WagerTransactionRejected`. **`FAILED` não publica evento**, por decisão: a transação de processamento foi desfeita, então não há efeito financeiro que um consumidor precise acompanhar; o provedor já recebeu o 500 de forma síncrona e pode repetir com a mesma chave; e a contagem de falhas aparece em `wager_transactions_total{status="FAILED"}`. Se um consumidor passar a precisar acompanhar falhas, o lugar de emitir o evento é `recordFailed`, na mesma transação que grava o `FAILED`.
+
 ## Consumidor SQS, inbox e DLQ
 
 - Fila FIFO; cada mensagem passa por `parseEnvelope` + `parseTransaction` + `submitTransaction` (mesmas validações de domínio do HTTP).
@@ -118,6 +120,12 @@ Decisão: **não integrar IdP** neste timebox (auth não pontua, README §2). O 
 - Logs JSON estruturados (`src/infrastructure/observability/logger.ts`) com `correlationId` (Idempotency-Key), `messageId`, `transactionId`, `walletId`, `failureCode`, `durationMs`.
 - `GET /metrics`: `wager_transactions_total{status}`, `wager_duplicates_total`, `wager_errors_total{failureCode}`, `wager_lock_conflicts_total`, `wager_processing_latency_ms`, `outbox_pending`, `outbox_lag_ms`, `outbox_published_total`, `outbox_publish_failures_total`, `pending_reference_retries_total`, `pending_reference_expired_total`, `pending_reference_lease_lost_total`, `pending_reference_transient_errors_total`, `sqs_retries_total`, `sqs_dlq_total`, `reconciliations_total`, `reconciliation_divergences_total`.
 - `GET /health/live` e `/health/ready` (checa Postgres e SQS; 503 se algum estiver fora).
+
+## Teste de carga
+
+- `bun run test:load` (`test/load/`): gerador próprio com carga em taxa aberta (latência medida desde o horário agendado), réplicas reais de cada papel e invariantes financeiras verificadas por SQL ao fim. Parâmetros e cenários estão no README, seção "Teste de carga".
+- O veredito depende só das invariantes; não há limite de RPS ou latência.
+- Relatório de referência, com análise escrita à mão: [`docs/load-test/REFERENCE.md`](docs/load-test/REFERENCE.md) (pendente de uma execução completa).
 
 ## Limitações e dívida técnica
 
