@@ -105,6 +105,10 @@ export class LedgerWrite {
       // The row is not inserted yet, so a reference to the transaction's own external id would not be found.
       // It resolves to the transaction itself, as it did when the row was inserted first: never PROCESSED,
       // so the rule rejects it with REFERENCE_KIND_INVALID instead of parking it as PENDING_REFERENCE.
+      // A duplicate by idempotency key or external id is only known at the insert below, so the decision and the
+      // reference read run in memory first, for nothing: the insert then conflicts and this returns undefined.
+      // No transaction, ledger, wallet or outbox row is written for it (an inbox row, when given, is the only write,
+      // as on the path it replaces). The caller resolves the original as a replay.
       const reversal = !wallet ? {}
         : tx.referenceExternalTransactionId === tx.externalTransactionId
           ? { reference: tx, alreadyReversed: false }
