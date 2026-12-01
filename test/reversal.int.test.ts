@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import { MikroORM } from '@mikro-orm/postgresql';
 import { ormConfig } from '../src/database/mikro-orm.config';
-import { startApp, testConfig, type RunningApp } from './harness';
+import { startApp, testConfig, type RunningApp, assertLedgerInvariant } from './harness';
 
 let app: RunningApp;
 let orm: MikroORM;
@@ -15,6 +15,7 @@ beforeAll(async () => {
 afterAll(async () => {
   await app?.close();
   await orm?.close(true);
+  await assertLedgerInvariant();
 });
 
 const sql = (q: string, params: unknown[] = []) => orm.em.getConnection().execute(q, params);

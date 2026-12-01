@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import { MikroORM } from '@mikro-orm/postgresql';
 import { ormConfig } from '../src/database/mikro-orm.config';
-import { startApp, testConfig, type RunningApp } from './harness';
+import { startApp, testConfig, type RunningApp, assertLedgerInvariant } from './harness';
 
 let app: RunningApp;
 let orm: MikroORM;
@@ -15,6 +15,7 @@ beforeAll(async () => {
 afterAll(async () => {
   await app?.close();
   await orm?.close(true);
+  await assertLedgerInvariant();
 });
 
 async function newWallet(amount: string) {
@@ -72,6 +73,8 @@ describe('POST /wallets/:walletId/reconciliation', () => {
     expect((await metrics()).counters['reconciliation_divergences_total']).toBe(before + 1);
     const [row] = await orm.em.getConnection().execute('select balance_cents from wallets where id = ?', [w.walletId]);
     expect(String(row?.balance_cents)).toBe('9500');
+    // undo the injected drift so the global balance == ledger invariant (ticket 13) holds
+    await orm.em.getConnection().execute('update wallets set balance_cents = 9000 where id = ?', [w.walletId]);
   });
 
   test('unknown wallet is 404', async () => {

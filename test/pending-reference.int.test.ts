@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { MikroORM } from '@mikro-orm/postgresql';
 import { ormConfig } from '../src/database/mikro-orm.config';
 import { PendingReferenceReprocessor } from '../src/wagering/pending-reference.reprocessor';
-import { createTestWallet, startApp, testConfig, type RunningApp, type TestWallet } from './harness';
+import { createTestWallet, startApp, testConfig, type RunningApp, type TestWallet, assertLedgerInvariant } from './harness';
 
 let app: RunningApp;
 let orm: MikroORM;
@@ -16,6 +16,7 @@ beforeAll(async () => {
 afterAll(async () => {
   await app?.close();
   await orm?.close(true);
+  await assertLedgerInvariant();
 });
 
 const sql = (q: string, params: unknown[] = []) => orm.em.getConnection().execute(q, params);

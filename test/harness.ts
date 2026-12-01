@@ -62,3 +62,25 @@ export function withDatabase(databaseUrl: string, name: string): string {
   u.pathname = `/${name}`;
   return u.toString();
 }
+
+/**
+ * Ticket 13: global invariant `wallet.balance == balance rebuilt from the ledger`
+ * over every wallet in the database. Call from each integration file's afterAll.
+ */
+export async function assertLedgerInvariant(databaseUrl = testConfig().databaseUrl): Promise<void> {
+  const { MikroORM } = await import('@mikro-orm/postgresql');
+  const { ormConfig } = await import('../src/database/mikro-orm.config');
+  const orm = await MikroORM.init({ ...ormConfig(databaseUrl), connect: true });
+  try {
+    const drift = await orm.em.getConnection().execute(
+      `select w.id, w.balance_cents::text as balance,
+              coalesce(sum(case l.direction when 'CREDIT' then l.amount_cents else -l.amount_cents end), 0)::text as ledger
+         from wallets w left join wallet_ledger_entries l on l.wallet_id = w.id
+        group by w.id, w.balance_cents
+       having w.balance_cents <> coalesce(sum(case l.direction when 'CREDIT' then l.amount_cents else -l.amount_cents end), 0)`,
+    );
+    if (drift.length) throw new Error(`balance != ledger for ${drift.length} wallet(s): ${JSON.stringify(drift.slice(0, 5))}`);
+  } finally {
+    await orm.close(true);
+  }
+}

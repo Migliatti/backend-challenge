@@ -5,7 +5,7 @@ import { DeleteMessageCommand, GetQueueUrlCommand, ReceiveMessageCommand, SQSCli
 import { ormConfig } from '../src/database/mikro-orm.config';
 import { OutboxPublisher, SqsEventSink, type EventSink } from '../src/outbox/outbox.publisher';
 import type { OutboxMessage } from '../src/domain/events/outbox-message';
-import { startApp, testConfig, type RunningApp } from './harness';
+import { startApp, testConfig, type RunningApp, assertLedgerInvariant } from './harness';
 
 const config = { ...testConfig(), outboxPollMs: 0 };
 let app: RunningApp;
@@ -19,6 +19,7 @@ beforeAll(async () => {
 afterAll(async () => {
   await app?.close();
   await orm?.close(true);
+  await assertLedgerInvariant();
 });
 
 const sql = (q: string, params: unknown[] = []) => orm.em.getConnection().execute(q, params);
