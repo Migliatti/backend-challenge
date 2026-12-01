@@ -16,9 +16,17 @@ O escritor passa uma **decisão** (callback) que altera os objetos de domínio e
 6. a gravação da transação, do lançamento no ledger e da wallet com checagem de versão;
 7. os eventos do outbox, montados a partir do estado final.
 
-Quem chama nunca lê nem altera `version`. Escritores: `WageringRepository` (submissões de HTTP e da fila) e `PendingReferenceRepository` (resolução de `PENDING_REFERENCE`). Fora do módulo ficam o caminho `FAILED` (`recordFailed`, em transação separada), a claim e o lease do reprocessador (entram como guarda) e o `WalletRepository`, que apenas compartilha o construtor de eventos do outbox.
+Quem chama nunca lê nem altera `version`. Escritores: `PostgresWagerSubmissionStore` (submissões de HTTP e da fila, pela porta `WagerSubmissionStore`) e `PendingReferenceRepository` (resolução de `PENDING_REFERENCE`). Também pertence ao módulo o registro `FAILED` (`recordFailed`, em transação própria, sem lançamento). Fora do módulo ficam a claim e o lease do reprocessador (entram como guarda) e o `WalletRepository`, que apenas compartilha o construtor de eventos do outbox.
 
 Não confundir com o **ledger** (`wallet_ledger_entries`), a tabela de lançamentos append-only que o módulo grava.
+
+## Wager Submission
+
+Caso de uso da camada de aplicação que aplica uma Wager Transaction recebida (por HTTP ou pela fila) **uma única vez** por Idempotency-Key do provider, e responde qualquer repetição com o resultado original. Código: `src/application/wagering/wager-submission.ts`, classe `WagerSubmission`, método `submitTransaction`.
+
+É o caso de uso que decide a replay (duplicata, `idempotentReplay: true`), o 503 de original ainda em voo, o conflito de payload (409), a regra de domínio (aplicada ou `REJECTED`) e o registro `FAILED` de um erro permanente. Erro transitório sai como `TEMPORARILY_UNAVAILABLE`, sem nada persistido; erro permanente que nem o registro `FAILED` consegue gravar sai como `PERMANENT_PROCESSING_ERROR`, sem registro, e a mensagem pode ser reenviada. O caso de uso também registra as métricas e os logs de desfecho, pela porta `SubmissionObserver`.
+
+Persistência pela porta `WagerSubmissionStore`: o adaptador Postgres (`PostgresWagerSubmissionStore`, em `src/infrastructure/wagering/wager-submission.store.ts`) delega as escritas ao Ledger Write e faz a consulta da original; os testes unitários usam um fake em memória. Os adaptadores HTTP e SQS só traduzem o resultado ou o erro (`WageringError`) em status HTTP ou disposição da fila.
 
 ## Wager Transaction
 
