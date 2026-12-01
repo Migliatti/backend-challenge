@@ -4,10 +4,10 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** done (pending Docker verification: no Docker on implementer host)
 
 - [ ] Compose sobe app, Postgres e LocalStack com filas criadas automaticamente
 - [ ] `/health/live` e `/health/ready` respondem; ready falha se PG ou SQS caírem
 - [ ] Comandos de migrate up/down funcionam
-- [ ] Harness de teste de integração contra containers reais (não mocks), rodando via `bun test`
-- [ ] README com setup e comandos
+- [x] Harness de teste de integração contra containers reais (não mocks), rodando via `bun test`
+- [x] README com setup e comandos

@@ -744,3 +744,34 @@ wallet.balance == saldo reconstruído pelo ledger
 ### Diferenciais opcionais
 
 Teste de carga também conta como diferencial. Se fizer, exponha como `bun run test:load` e registre ambiente, metodologia, throughput, p50/p95/p99, taxa de erro, conflitos de concorrência e outbox lag. Não há meta de RPS — a qualidade do experimento e a honestidade da análise pesam mais que o número bruto.
+
+---
+
+## Setup e comandos (implementação)
+
+Pré-requisitos: Bun 1.x e Docker (Compose v2).
+
+```bash
+bun install
+cp .env.example .env            # opcional: portas do host (APP_PORT, POSTGRES_PORT, LOCALSTACK_PORT)
+docker compose up -d --build    # app + PostgreSQL + LocalStack (filas wager-transactions*.fifo criadas no init)
+curl localhost:3000/health/live
+curl localhost:3000/health/ready   # 200 só com PostgreSQL e SQS alcançáveis, senão 503
+```
+
+Migrations (MikroORM, versionadas e reversíveis, em `src/database/migrations`):
+
+```bash
+bun run migration:up
+bun run migration:down          # reverte a última; `bun run migration:down all` reverte tudo
+bun run migration:create <nome>
+```
+
+Testes (integração contra containers reais, sem mocks):
+
+```bash
+POSTGRES_PORT=15432 LOCALSTACK_PORT=14566 docker compose -p test up -d postgres localstack --wait
+POSTGRES_PORT=15432 LOCALSTACK_PORT=14566 bun test
+bun run typecheck
+docker compose -p test down -v
+```
