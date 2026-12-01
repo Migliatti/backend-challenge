@@ -67,6 +67,17 @@ export class Wallet {
     return new Wallet(s.id, s.playerId, s.currency, s.balance, s.version, s.createdAt, s.updatedAt);
   }
 
+  /** Applies a movement to the materialized balance and bumps the version. */
+  applyMovement(direction: LedgerDirection, money: Money, at: Date): { before: Money; after: Money } {
+    const before = this._balance;
+    const after = direction === LedgerDirection.Credit ? before.add(money) : before.subtract(money);
+    if (after.isNegative()) throw new InvalidMoneyError('Wallet balance cannot go negative');
+    this._balance = after;
+    this._version += 1;
+    this._updatedAt = at;
+    return { before, after };
+  }
+
   get balance(): Money {
     return this._balance;
   }

@@ -1,4 +1,5 @@
 import type { Money } from '../money/money';
+import type { FailureCode } from '../wagering/failure-code';
 
 export enum WagerTransactionKind {
   Opening = 'OPENING',
@@ -36,7 +37,7 @@ export interface WagerTransactionState {
   createdAt: Date;
   status: WagerTransactionStatus;
   referenceTransactionId?: string;
-  failureCode?: string;
+  failureCode?: FailureCode;
   processedAt?: Date;
 }
 
@@ -66,7 +67,7 @@ export class WagerTransaction {
     readonly createdAt: Date,
     private _status: WagerTransactionStatus,
     private _referenceTransactionId?: string,
-    private _failureCode?: string,
+    private _failureCode?: FailureCode,
     private _processedAt?: Date,
   ) {}
 
@@ -111,10 +112,63 @@ export class WagerTransaction {
   get referenceTransactionId(): string | undefined {
     return this._referenceTransactionId;
   }
-  get failureCode(): string | undefined {
+  get failureCode(): FailureCode | undefined {
     return this._failureCode;
   }
   get processedAt(): Date | undefined {
     return this._processedAt;
+  }
+
+  /**
+   * Valid transitions: PENDING|PENDING_REFERENCE -> PROCESSED | REJECTED | FAILED,
+   * PENDING -> PENDING_REFERENCE. Terminal states never change.
+   */
+  markProcessed(referenceTransactionId: string | undefined, at: Date): void {
+    this.assertNotTerminal('PROCESSED');
+    this._status = WagerTransactionStatus.Processed;
+    this._referenceTransactionId = referenceTransactionId;
+    this._processedAt = at;
+  }
+
+  markPendingReference(): void {
+    this.assertNotTerminal('PENDING_REFERENCE');
+    this._status = WagerTransactionStatus.PendingReference;
+  }
+
+  reject(code: FailureCode, at: Date = new Date()): void {
+    this.assertNotTerminal('REJECTED');
+    this._status = WagerTransactionStatus.Rejected;
+    this._failureCode = code;
+    this._processedAt = at;
+  }
+
+  fail(code: FailureCode, at: Date = new Date()): void {
+    this.assertNotTerminal('FAILED');
+    this._status = WagerTransactionStatus.Failed;
+    this._failureCode = code;
+    this._processedAt = at;
+  }
+
+  isTerminal(): boolean {
+    return TERMINAL.has(this._status);
+  }
+
+  matchesPayload(payloadHash: string): boolean {
+    return this.payloadHash === payloadHash;
+  }
+
+  private assertNotTerminal(target: string): void {
+    if (this.isTerminal()) throw new InvalidTransactionStateError(this._status, target);
+  }
+}
+
+const TERMINAL = new Set([
+  WagerTransactionStatus.Processed, WagerTransactionStatus.Rejected, WagerTransactionStatus.Failed,
+]);
+
+export class InvalidTransactionStateError extends Error {
+  constructor(from: string, to: string) {
+    super(`Invalid transition ${from} -> ${to}`);
+    this.name = 'InvalidTransactionStateError';
   }
 }

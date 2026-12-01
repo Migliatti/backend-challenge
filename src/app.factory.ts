@@ -8,6 +8,8 @@ import { ormConfig } from './database/mikro-orm.config';
 import { HealthController } from './health/health.controller';
 import { WalletsController } from './wallets/wallets.controller';
 import { WalletRepository } from './wallets/wallet.repository';
+import { WageringController } from './wagering/wagering.controller';
+import { WageringRepository } from './wagering/wagering.repository';
 import { APP_CONFIG } from './tokens';
 
 @Module({})
@@ -16,10 +18,11 @@ class AppModule {
     return {
       module: AppModule,
       imports: [MikroOrmModule.forRoot(ormConfig(config.databaseUrl))],
-      controllers: [HealthController, WalletsController],
+      controllers: [HealthController, WalletsController, WageringController],
       providers: [
         { provide: APP_CONFIG, useValue: config },
         WalletRepository,
+        WageringRepository,
         {
           provide: SQSClient,
           useFactory: () =>

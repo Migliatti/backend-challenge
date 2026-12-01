@@ -1,0 +1,107 @@
+import { Injectable } from '@nestjs/common';
+import { MikroORM, type EntityManager } from '@mikro-orm/postgresql';
+import { Money } from '../domain/money/money';
+import { Wallet } from '../domain/wallet/wallet';
+import { WagerTransaction, WagerTransactionStatus } from '../domain/wallet/wager-transaction';
+import { applyBet } from '../domain/wagering/apply-bet';
+import { FailureCode, WageringError } from '../domain/wagering/failure-code';
+
+export interface SubmissionResult {
+  transactionId: string;
+  status: WagerTransactionStatus;
+  balance: Money;
+  failureCode?: FailureCode;
+  idempotentReplay: boolean;
+}
+
+const toCents = (m: Money): string => m.toString().replace('.', '');
+const fromCents = (cents: string | number | bigint, currency: string): Money => {
+  const c = BigInt(cents);
+  return Money.from(`${c / 100n}.${(c % 100n).toString().padStart(2, '0')}`, currency);
+};
+
+/**
+ * Atomic BET processing. Idempotency is enforced by the unique index on
+ * idempotency_key (+ provider/external unique): the insert uses
+ * ON CONFLICT DO NOTHING, so a concurrent duplicate blocks on the index until
+ * the first commits, then falls through to the replay/conflict lookup.
+ */
+@Injectable()
+export class WageringRepository {
+  constructor(private readonly orm: MikroORM) {}
+
+  async submitBet(tx: WagerTransaction, now: Date): Promise<SubmissionResult> {
+    const fresh = await this.orm.em.fork().transactional(async (em) => {
+      const run = (q: string, p: unknown[]) => exec(em, q, p);
+      const [w] = await run('select * from wallets where id = ? for update', [tx.walletId]);
+      if (!w) throw new WageringError(FailureCode.WalletNotFound, 'Wallet not found');
+      const currency = String(w.currency).trim();
+      const wallet = Wallet.rehydrate({
+        id: w.id, playerId: w.player_id, currency, balance: fromCents(w.balance_cents, currency),
+        version: w.version, createdAt: new Date(w.created_at), updatedAt: new Date(w.updated_at),
+      });
+
+      const inserted = await run(
+        `insert into wager_transactions (id, provider_id, external_transaction_id, idempotency_key, payload_hash,
+           wallet_id, player_id, round_id, game_id, kind, amount_cents, currency, reference_external_transaction_id,
+           status, created_at)
+         values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         on conflict do nothing returning id`,
+        [tx.id, tx.providerId, tx.externalTransactionId, tx.idempotencyKey, tx.payloadHash, tx.walletId, tx.playerId,
+          tx.roundId, tx.gameId, tx.kind, toCents(tx.money), tx.money.currency,
+          tx.referenceExternalTransactionId ?? null, tx.status, tx.createdAt],
+      );
+      if (inserted.length === 0) return undefined; // duplicate: resolved below, outside this tx
+
+      const { entry } = applyBet(wallet, tx, { at: now });
+      await run(
+        `update wager_transactions set status = ?, failure_code = ?, processed_at = ?, result_balance_cents = ? where id = ?`,
+        [tx.status, tx.failureCode ?? null, tx.processedAt ?? null, toCents(wallet.balance), tx.id],
+      );
+      if (entry) {
+        await run(
+          `insert into wallet_ledger_entries (id, wallet_id, transaction_id, direction, amount_cents, currency,
+             balance_before_cents, balance_after_cents, created_at)
+           values (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [entry.id, entry.walletId, entry.transactionId, entry.direction, toCents(entry.money), entry.money.currency,
+            toCents(entry.balanceBefore), toCents(entry.balanceAfter), entry.createdAt],
+        );
+        const updated = await run(
+          `update wallets set balance_cents = ?, version = ?, updated_at = ? where id = ? and version = ? returning id`,
+          [toCents(wallet.balance), wallet.version, wallet.updatedAt, wallet.id, wallet.version - 1],
+        );
+        if (updated.length !== 1) throw new WageringError(FailureCode.TransientFailure, 'Concurrent wallet update');
+      }
+      return {
+        transactionId: tx.id, status: tx.status, balance: wallet.balance, failureCode: tx.failureCode,
+        idempotentReplay: false,
+      } satisfies SubmissionResult;
+    });
+    return fresh ?? this.resolveDuplicate(tx);
+  }
+
+  private async resolveDuplicate(tx: WagerTransaction): Promise<SubmissionResult> {
+    const [row] = await this.orm.em.getConnection().execute(
+      `select * from wager_transactions where idempotency_key = ? or (provider_id = ? and external_transaction_id = ?)
+       order by (idempotency_key = ?) desc limit 1`,
+      [tx.idempotencyKey, tx.providerId, tx.externalTransactionId, tx.idempotencyKey],
+    );
+    if (!row) throw new WageringError(FailureCode.TransientFailure, 'Duplicate vanished; retry');
+    if (row.idempotency_key !== tx.idempotencyKey || row.payload_hash !== tx.payloadHash)
+      throw new WageringError(FailureCode.IdempotencyConflict, 'Idempotency-Key already used with a different payload');
+    const currency = String(row.currency).trim();
+    if (row.result_balance_cents == null)
+      throw new WageringError(FailureCode.TransientFailure, 'Original request still in flight; retry');
+    return {
+      transactionId: row.id,
+      status: row.status,
+      balance: fromCents(row.result_balance_cents, currency),
+      failureCode: row.failure_code ?? undefined,
+      idempotentReplay: true,
+    };
+  }
+}
+
+function exec(em: EntityManager, q: string, p: unknown[]) {
+  return em.getConnection().execute(q, p, 'all', em.getTransactionContext());
+}

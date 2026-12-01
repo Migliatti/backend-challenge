@@ -4,11 +4,11 @@
 
 **Blocked by:** 03
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] `payloadHash` = hash de JSON canônico (chaves ordenadas) dos campos de negócio; algoritmo documentado
-- [ ] Idempotência garantida por constraint no banco, não por memória
-- [ ] Saldo insuficiente → `REJECTED` com `failureCode`, sem ledger
-- [ ] `OPENING` não pode ser submetido
-- [ ] Taxonomia de `failureCode` definida e mapa de status HTTP distinguindo payload inválido, conflito de idempotência, rejeição de negócio, pendente e falha transitória
-- [ ] Testes de unidade das transições e do conflito de payload
+- [x] `payloadHash` = hash de JSON canônico (chaves ordenadas) dos campos de negócio; algoritmo documentado
+- [x] Idempotência garantida por constraint no banco, não por memória
+- [x] Saldo insuficiente → `REJECTED` com `failureCode`, sem ledger
+- [x] `OPENING` não pode ser submetido
+- [x] Taxonomia de `failureCode` definida e mapa de status HTTP distinguindo payload inválido, conflito de idempotência, rejeição de negócio, pendente e falha transitória
+- [x] Testes de unidade das transições e do conflito de payload
