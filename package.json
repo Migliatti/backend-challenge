@@ -6,12 +6,13 @@
   "scripts": {
     "start": "bun run src/main.ts",
     "typecheck": "tsc --noEmit",
-    "test": "bun run test:unit && bun run test:int",
-    "migration:create": "bun run src/database/cli.ts create",
-    "migration:up": "bun run src/database/cli.ts up",
-    "migration:down": "bun run src/database/cli.ts down",
+    "test": "bun run test:unit && bun run test:int && bun run test:concurrency",
+    "migration:create": "bun run src/infrastructure/database/cli.ts create",
+    "migration:up": "bun run src/infrastructure/database/cli.ts up",
+    "migration:down": "bun run src/infrastructure/database/cli.ts down",
     "test:unit": "bun test ./src",
-    "test:int": "bash scripts/test-int.sh"
+    "test:int": "bash scripts/test-int.sh ./test/integration",
+    "test:concurrency": "bash scripts/test-int.sh ./test/concurrency"
   },
   "dependencies": {
     "@aws-sdk/client-sqs": "^3.700.0",
@@ -22,6 +23,7 @@
     "@nestjs/common": "^10.4.0",
     "@nestjs/core": "^10.4.0",
     "@nestjs/platform-express": "^10.4.0",
+    "pino": "^10.4.0",
     "reflect-metadata": "^0.2.2",
     "rxjs": "^7.8.1"
   },

@@ -1,0 +1,19 @@
+# Real PostgreSQL for the test suites (`bun run test:int`, `bun run test:concurrency`).
+# Separate from docker-compose.yml so the tests always reach a dedicated test
+# database, on a port that can be overridden per stack:
+#   COMPOSE_PROJECT_NAME=x POSTGRES_PORT=15445 docker compose -f compose.test.yml up -d --wait postgres
+# LocalStack still comes from docker-compose.yml; it moves here with spec 1.3.
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: app
+      POSTGRES_PASSWORD: app
+      POSTGRES_DB: wagering
+    ports:
+      - "${POSTGRES_PORT:-15432}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U app -d wagering"]
+      interval: 2s
+      timeout: 3s
+      retries: 30

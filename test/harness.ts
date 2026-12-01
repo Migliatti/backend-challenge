@@ -101,7 +101,7 @@ export function withDatabase(databaseUrl: string, name: string): string {
  */
 export async function assertLedgerInvariant(databaseUrl = testConfig().databaseUrl): Promise<void> {
   const { MikroORM } = await import('@mikro-orm/postgresql');
-  const { ormConfig } = await import('../src/database/mikro-orm.config');
+  const { ormConfig } = await import('../src/infrastructure/database/mikro-orm.config');
   const orm = await MikroORM.init({ ...ormConfig(databaseUrl), connect: true });
   try {
     const drift = await orm.em.getConnection().execute(

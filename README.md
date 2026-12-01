@@ -759,7 +759,7 @@ curl localhost:3000/health/live
 curl localhost:3000/health/ready   # 200 só com PostgreSQL e SQS alcançáveis, senão 503
 ```
 
-Migrations (MikroORM, versionadas e reversíveis, em `src/database/migrations`):
+Migrations (MikroORM, versionadas e reversíveis, em `src/infrastructure/database/migrations`):
 
 ```bash
 bun run migration:up
@@ -771,12 +771,15 @@ Testes (integração contra containers reais, sem mocks):
 
 ```bash
 bun run typecheck
-bun run test:unit   # só src/**/*.test.ts, sem containers
-bun run test:int    # sobe postgres + localstack (compose --wait), roda test/, derruba com down -v mesmo em falha
-bun test            # = test:unit && test:int  (use `bun run test`)
+bun run test:unit         # src/**/*.test.ts (inclui a checagem de camadas), sem containers
+bun run test:int          # test/integration/: postgres (compose.test.yml) + localstack (docker-compose.yml), derruba com down -v mesmo em falha
+bun run test:concurrency  # test/concurrency/: mesmo stack, suíte de concorrência
+bun run test               # = test:unit && test:int && test:concurrency
 # stacks paralelas: COMPOSE_PROJECT_NAME=x POSTGRES_PORT=15445 LOCALSTACK_PORT=14579 bun run test:int
 ```
 
-Sem containers, os testes de integração falham logo com uma mensagem pedindo `bun run test:int`. O CI (`.github/workflows/ci.yml`) roda typecheck, `test:unit` e `test:int` a cada push.
+Sem containers, os testes de integração falham logo com uma mensagem pedindo `bun run test:int`. O CI (`.github/workflows/ci.yml`) roda typecheck, `test:unit`, `test:int` e `test:concurrency` a cada push.
+
+Configuração inválida (`ROLE` desconhecido, `DATABASE_URL` que não é postgres, porta ou nome de fila FIFO malformados) faz o processo sair com código não-zero no boot, listando todos os problemas.
 
 **Regra dos testes de integração:** o ledger é append-only e não pode ser truncado, então os testes **não dependem de banco limpo** nem de ordem. Cada teste cria seus próprios dados com IDs únicos (`createTestWallet` em `test/harness.ts`) e toda asserção filtra pelos próprios IDs — nunca contar linhas globais. Testes que precisam de um schema próprio (ex.: `migrations.int.test.ts`) criam e removem um database descartável.

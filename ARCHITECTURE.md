@@ -4,13 +4,13 @@ Decisões, trade-offs e limitações do wagering processor, descritos como estã
 
 ## Stack e organização
 
-- NestJS 10 + Bun, PostgreSQL 16, SQS (LocalStack) — `docker-compose.yml`.
-- `src/domain/**`: regras puras (Money, Wallet, WagerTransaction, `applyTransaction`, failureCodes, hash, política de pendentes), testadas sem banco.
-- `src/wagering`, `src/wallets`, `src/queries`, `src/outbox`, `src/observability`: adaptadores HTTP/SQL/SQS.
+- NestJS 10 + Bun, PostgreSQL 16, SQS (LocalStack) — `docker-compose.yml` (dev) e `compose.test.yml` (postgres de teste).
+- Camadas em `src/`: `domain/` (regras puras), `application/` (casos de uso), `infrastructure/` (SQL, migrations, SQS, logger, métricas) e `interface/` (controllers HTTP, consumidor SQS, workers agendados). `src/config.ts` valida a configuração no boot; `src/app.factory.ts` é a composição.
+- `src/domain/**`: regras puras (Money, Wallet, WagerTransaction, `applyTransaction`, failureCodes, hash, política de pendentes), testadas sem banco. Não importa NestJS, ORM nem AWS SDK (checado por `src/architecture.test.ts`).
 
 ## ORM e mapeamento do Money
 
-- **MikroORM 6** (`src/database/mikro-orm.config.ts`) é usado para conexão, pool, transações (`em.fork().transactional`) e **migrations** versionadas (`src/database/migrations`, `transactional` + `allOrNothing`).
+- **MikroORM 6** (`src/infrastructure/database/mikro-orm.config.ts`) é usado para conexão, pool, transações (`em.fork().transactional`) e **migrations** versionadas (`src/infrastructure/database/migrations`, `transactional` + `allOrNothing`).
 - Não há entidades mapeadas (`entities: []`): os repositórios executam SQL explícito via `em.getConnection().execute(..., em.getTransactionContext())`. Motivo: o caminho crítico depende de `SELECT ... FOR UPDATE`, `ON CONFLICT DO NOTHING ... RETURNING`, `FOR UPDATE SKIP LOCKED` e update condicionado por versão — mais claro e auditável em SQL do que via unit-of-work. O domínio é rehidratado manualmente (`Wallet.rehydrate`, `WagerTransaction`).
 - **Money** (`src/domain/money/money.ts`): imutável, `bigint` em centavos, escala fixa 2, moeda ISO de 3 letras. Entrada só por string decimal (`Money.from("25.00","BRL")`); rejeita float, notação científica, >2 casas e negativos. No banco: colunas `*_cents bigint` + `currency char(3)`; conversão por `toCents`/`fromCents` nos repositórios. Nunca há `number` de ponto flutuante no caminho do dinheiro.
 
@@ -24,9 +24,9 @@ Cada submissão (`WageringRepository.submitTransaction`, usado por HTTP e SQS) r
 4. `update wallets ... where id = ? and version = ?` — **checagem de versão** como cinto-e-suspensório: sob o lock nunca deveria falhar; se falhar vira `TRANSIENT_FAILURE` (503) e a transação inteira é desfeita.
 5. Eventos inseridos no outbox na mesma transação.
 
-Os passos 1, 3 e 4 (lock + rehidratação da wallet, `loadReference`, `persistOutcome` = status + ledger + update versionado da wallet) vivem em `src/wagering/wager-persistence.ts` e são compartilhados pelos dois escritores do ledger: `WageringRepository` e `PendingReferenceReprocessor` (agendado por `PendingReferenceWorker`, em `pending-reference.worker.ts`). Ambos usam o mesmo update `where id = ? and version = ?`.
+Os passos 1, 3 e 4 (lock + rehidratação da wallet, `loadReference`, `persistOutcome` = status + ledger + update versionado da wallet) vivem em `src/infrastructure/wagering/wager-persistence.ts` e são compartilhados pelos dois escritores do ledger: `WageringRepository` e `PendingReferenceReprocessor` (agendado por `PendingReferenceWorker`, em `pending-reference.worker.ts`). Ambos usam o mesmo update `where id = ? and version = ?`.
 
-Trade-off: lock pessimista dá throughput limitado por wallet (uma escrita por vez), mas elimina retries otimistas e garante saldo nunca negativo (também há `check (balance_cents >= 0)`). Lock/serialização/deadlock (`55P03`, `40001`, `40P01`) e falhas de conexão são classificados como transitórios (`classifyInfraError`, `src/wagering/infra-error.ts`). Indisponibilidade temporária de Postgres/SQS é coberta por `test/outage.int.test.ts` (para o container e volta: 503 + `ready=503`, depois processamento retomado e invariante mantido; outbox re-tenta e publica).
+Trade-off: lock pessimista dá throughput limitado por wallet (uma escrita por vez), mas elimina retries otimistas e garante saldo nunca negativo (também há `check (balance_cents >= 0)`). Lock/serialização/deadlock (`55P03`, `40001`, `40P01`) e falhas de conexão são classificados como transitórios (`classifyInfraError`, `src/infrastructure/wagering/infra-error.ts`). Indisponibilidade temporária de Postgres/SQS é coberta por `test/integration/outage.int.test.ts` (para o container e volta: 503 + `ready=503`, depois processamento retomado e invariante mantido; outbox re-tenta e publica).
 
 ## Ledger
 
@@ -85,7 +85,7 @@ Eventos de integração entram em `outbox_messages` na mesma transação da muda
 
 ## Autenticação
 
-Decisão: **não integrar IdP** neste timebox (auth não pontua, README §2). O ponto de extensão está explícito em `src/auth/provider-auth.guard.ts`:
+Decisão: **não integrar IdP** neste timebox (auth não pontua, README §2). O ponto de extensão está explícito em `src/interface/auth/provider-auth.guard.ts`:
 
 - `ProviderIdentityPort.authenticate(headers) -> ProviderPrincipal | null` e `ProviderAuthGuard` (401 quando `null`), aplicado com `@UseGuards` nos controllers de wallets, wagering e queries, e por rota em `POST /wallets/:walletId/reconciliation`. **Endpoints operacionais ficam sem guard: `/health/live`, `/health/ready` e `/metrics`.**
 - Adapter atual: `AllowAllProviderIdentity` (no-op, `providerIds: '*'`), registrado em `app.factory.ts` sob `PROVIDER_IDENTITY`.
@@ -94,7 +94,7 @@ Decisão: **não integrar IdP** neste timebox (auth não pontua, README §2). O 
 
 ## Observabilidade
 
-- Logs JSON estruturados (`src/observability/logger.ts`) com `correlationId` (Idempotency-Key), `messageId`, `transactionId`, `walletId`, `failureCode`, `durationMs`.
+- Logs JSON estruturados (`src/infrastructure/observability/logger.ts`) com `correlationId` (Idempotency-Key), `messageId`, `transactionId`, `walletId`, `failureCode`, `durationMs`.
 - `GET /metrics`: `wager_transactions_total{status}`, `wager_duplicates_total`, `wager_errors_total{failureCode}`, `wager_lock_conflicts_total`, `wager_processing_latency_ms`, `outbox_pending`, `outbox_lag_ms`, `outbox_published_total`, `outbox_publish_failures_total`, `pending_reference_retries_total`, `sqs_retries_total`, `sqs_dlq_total`, `reconciliations_total`, `reconciliation_divergences_total`.
 - `GET /health/live` e `/health/ready` (checa Postgres e SQS; 503 se algum estiver fora).
 
