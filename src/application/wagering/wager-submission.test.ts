@@ -83,12 +83,16 @@ const discloses = (tx: WagerTransaction) => tx.failureCode !== FailureCode.Walle
 
 class RecordingObserver implements SubmissionObserver {
   readonly resolvedCalls: SubmissionResult[] = [];
+  readonly resolvedTraces: (SubmissionTrace & { durationMs: number })[] = [];
   readonly failedCalls: unknown[] = [];
-  resolved(result: SubmissionResult, _trace: SubmissionTrace & { walletId: string; providerId: string; durationMs: number }) {
+  readonly failedTraces: SubmissionTrace[] = [];
+  resolved(result: SubmissionResult, trace: SubmissionTrace & { walletId: string; providerId: string; durationMs: number }) {
     this.resolvedCalls.push(result);
+    this.resolvedTraces.push(trace);
   }
-  failed(error: unknown, _trace: SubmissionTrace) {
+  failed(error: unknown, trace: SubmissionTrace) {
     this.failedCalls.push(error);
+    this.failedTraces.push(trace);
   }
 }
 
@@ -114,6 +118,16 @@ function bet(overrides: { key?: string; amount?: string; walletId?: string; payl
     walletId: overrides.walletId ?? 'wallet-1', playerId: 'player-1', roundId: 'round-1', gameId: 'game-1',
     kind: WagerTransactionKind.Bet, money: Money.from(overrides.amount ?? '10.00', 'BRL'), createdAt: now,
   });
+}
+
+/** What the call rejected with, whatever it is. */
+async function thrownBy(fn: () => Promise<unknown>): Promise<unknown> {
+  try {
+    await fn();
+  } catch (err) {
+    return err;
+  }
+  throw new Error('expected a rejection');
 }
 
 async function codeOf(fn: () => Promise<unknown>): Promise<WageringError> {
@@ -203,15 +217,13 @@ describe('WagerSubmission: duplicates', () => {
 });
 
 describe('WagerSubmission: infrastructure errors', () => {
-  test('a transient error is thrown as TEMPORARILY_UNAVAILABLE and nothing is recorded', async () => {
+  test('a transient error is rethrown as it was raised, and nothing is recorded', async () => {
     const { store, observer, submission } = fixture();
-    store.applyError = new TransientFault('lost connection');
-    const err = await codeOf(() => submission.submitTransaction(bet(), now));
-    expect(err).toBeInstanceOf(WageringError);
-    expect(err.outcome).toBe(OutcomeClass.TransientFailure);
+    const fault = new TransientFault('lost connection');
+    store.applyError = fault;
+    expect(await thrownBy(() => submission.submitTransaction(bet(), now))).toBe(fault);
     expect(store.rows.size).toBe(0);
-    expect(observer.failedCalls).toHaveLength(1);
-    expect(observer.failedCalls[0]).toBeInstanceOf(TransientFault);
+    expect(observer.failedCalls).toEqual([fault]);
   });
 
   test('a permanent error is recorded as FAILED and answered as a result', async () => {
@@ -237,15 +249,42 @@ describe('WagerSubmission: infrastructure errors', () => {
     expect(r).toMatchObject({ status: WagerTransactionStatus.Failed, idempotentReplay: true });
   });
 
-  test('a permanent error that cannot be recorded is thrown as PERMANENT_PROCESSING_ERROR and recorded nowhere', async () => {
+  test('a permanent error that cannot be recorded is rethrown as it was raised, and recorded nowhere', async () => {
     const { store, observer, submission } = fixture();
-    store.applyError = new PermanentFault('invariant broken');
+    const fault = new PermanentFault('invariant broken');
+    store.applyError = fault;
     store.recordError = new Error('disk full');
-    const err = await codeOf(() => submission.submitTransaction(bet({ key: 'k-unrec' }), now));
-    expect(err.code).toBe(FailureCode.PermanentProcessingError);
-    expect(err.outcome).toBe(OutcomeClass.PermanentFailure);
+    expect(await thrownBy(() => submission.submitTransaction(bet({ key: 'k-unrec' }), now))).toBe(fault);
     expect(store.rows.size).toBe(0);
-    expect(observer.failedCalls).toHaveLength(1);
+    expect(observer.failedCalls).toEqual([fault]);
+  });
+
+  test('a SyntaxError that cannot be recorded is rethrown as it was raised, so the queue can send it to the DLQ', async () => {
+    const { store, submission } = fixture();
+    const malformed = new SyntaxError('bad json');
+    store.applyError = malformed;
+    store.recordError = new Error('disk full');
+    expect(await thrownBy(() => submission.submitTransaction(bet({ key: 'k-syntax' }), now))).toBe(malformed);
+  });
+
+  test('failures are reported under the transport message id, successes under the envelope id', async () => {
+    const { store, observer, submission } = fixture();
+    store.applyError = new TransientFault('lost connection');
+    await thrownBy(() => submission.submitTransaction(
+      bet(), now, { consumerName: 'wager-transactions', messageId: 'envelope-1' }, { transportMessageId: 'sqs-1' },
+    ));
+    expect(observer.failedTraces.map((t) => t.messageId)).toEqual(['sqs-1']);
+    store.applyError = undefined;
+    await submission.submitTransaction(
+      bet(), now, { consumerName: 'wager-transactions', messageId: 'envelope-2' }, { transportMessageId: 'sqs-2' },
+    );
+    expect(observer.resolvedTraces.map((t) => t.messageId)).toEqual(['envelope-2']);
+  });
+
+  test('the duration counts from the caller start when one is given', async () => {
+    const { observer, submission } = fixture();
+    await submission.submitTransaction(bet(), now, undefined, { startedAt: performance.now() - 500 });
+    expect(observer.resolvedTraces[0]!.durationMs).toBeGreaterThanOrEqual(500);
   });
 
   test('a permanent error on a missing wallet cannot be recorded and resolves as a vanished duplicate', async () => {

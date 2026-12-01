@@ -16,8 +16,8 @@ import {
 
 /**
  * Contract of the Postgres adapter of the Wager Submission store: what each port method writes and what it
- * returns. The use case is tested against an in-memory fake (src/application/wagering); this file pins the
- * adapter to the same port semantics.
+ * returns. The use case is tested against the in-memory store defined in
+ * src/application/wagering/wager-submission.test.ts; this file pins the Postgres adapter to the same port semantics.
  */
 const config = { ...testConfig(), outboxPollMs: 0 };
 const NOW = new Date('2026-12-01T12:00:00Z');

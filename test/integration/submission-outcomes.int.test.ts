@@ -8,7 +8,9 @@ import {
 import { ormConfig } from '../../src/infrastructure/database/mikro-orm.config';
 import { WageringRepository } from '../../src/infrastructure/wagering/wagering.repository';
 import { WagerTransactionConsumer } from '../../src/interface/wagering/wagering.consumer';
-import { parseTransaction } from '../../src/interface/wagering/wagering.controller';
+import { parseTransaction } from '../../src/interface/wagering/transaction-parser';
+import { submissionTelemetry } from '../../src/infrastructure/wagering/submission-telemetry';
+import type { SubmissionObserver } from '../../src/application/wagering/wager-submission';
 import { assertLedgerInvariant, createTestWallet, startApp, testConfig, type RunningApp, type TestWallet } from '../harness';
 
 /**
@@ -21,12 +23,27 @@ const config = { ...testConfig(), outboxPollMs: 0 };
 let app: RunningApp;
 let orm: MikroORM;
 
+/** Every telemetry call made since the last reset: what the logs are built from (messageId included). */
+interface TelemetryCall { kind: 'resolved' | 'failed'; messageId?: string }
+const telemetryCalls: TelemetryCall[] = [];
+const original: SubmissionObserver = { resolved: submissionTelemetry.resolved, failed: submissionTelemetry.failed };
+
 beforeAll(async () => {
   orm = await MikroORM.init({ ...ormConfig(config.databaseUrl), connect: true });
   await orm.getMigrator().up();
   app = await startApp(config);
+  submissionTelemetry.resolved = (result, trace) => {
+    telemetryCalls.push({ kind: 'resolved', messageId: trace.messageId });
+    original.resolved(result, trace);
+  };
+  submissionTelemetry.failed = (error, trace) => {
+    telemetryCalls.push({ kind: 'failed', messageId: trace.messageId });
+    original.failed(error, trace);
+  };
 });
 afterAll(async () => {
+  submissionTelemetry.resolved = original.resolved;
+  submissionTelemetry.failed = original.failed;
   await app?.close();
   await orm?.close(true);
   await assertLedgerInvariant();
@@ -107,7 +124,7 @@ async function viaHttp(p: Payload, headers: Record<string, string> = { 'idempote
 }
 
 /** Feeds one SQS message to a consumer over a recording fake client; returns the disposition it chose. */
-async function viaSqs(body: string): Promise<'ack' | 'retry' | 'dlq'> {
+async function viaSqs(body: string, transportId: string): Promise<'ack' | 'retry' | 'dlq'> {
   const commands: string[] = [];
   let delivered = false;
   const fake = {
@@ -116,7 +133,7 @@ async function viaSqs(body: string): Promise<'ack' | 'retry' | 'dlq'> {
       if (cmd instanceof ReceiveMessageCommand) {
         if (delivered) return { Messages: [] };
         delivered = true;
-        return { Messages: [{ MessageId: `sqs-${randomUUID()}`, ReceiptHandle: 'rh', Body: body, Attributes: { ApproximateReceiveCount: '1' } }] };
+        return { Messages: [{ MessageId: transportId, ReceiptHandle: 'rh', Body: body, Attributes: { ApproximateReceiveCount: '1' } }] };
       }
       if (cmd instanceof SendMessageCommand) commands.push('dlq');
       else if (cmd instanceof DeleteMessageCommand) commands.push('delete');
@@ -156,8 +173,9 @@ interface ProbeOptions {
 async function probe(
   arrange: (w: TestWallet, p: Payload) => Promise<() => Promise<void>>,
   opts: ProbeOptions = {},
-): Promise<{ http: Observed; sqs: Observed }> {
+): Promise<{ http: Observed; sqs: Observed; log: SqsLog }> {
   const seen: Partial<Record<Surface, Observed>> = {};
+  let log: SqsLog = { transportId: '', envelopeId: '', calls: [] };
   for (const surface of ['http', 'sqs'] as const) {
     const w = await createTestWallet(app, { amount: opts.amount ?? '100.00' });
     const p = payload(w, '10.00', opts.walletId ?? w.walletId);
@@ -170,23 +188,33 @@ async function probe(
           retryAfter: r.retryAfter, persisted: await persistedStatus(p.key),
         };
       } else {
-        const sqs = await viaSqs(opts.sqsBody?.(p) ?? envelope(p, `msg-${randomUUID()}`));
+        const transportId = `sqs-${randomUUID()}`;
+        const envelopeId = `msg-${randomUUID()}`;
+        const from = telemetryCalls.length;
+        const sqs = await viaSqs(opts.sqsBody?.(p) ?? envelope(p, envelopeId), transportId);
         seen.sqs = { failureCode: null, sqs, persisted: await persistedStatus(p.key) };
+        log = { transportId, envelopeId, calls: telemetryCalls.slice(from) };
       }
     } finally {
       await undo();
     }
   }
-  return { http: seen.http!, sqs: seen.sqs! };
+  return { http: seen.http!, sqs: seen.sqs!, log };
 }
+
+/** The SQS run of one class: the ids it was delivered and enveloped under, and the telemetry it produced. */
+interface SqsLog { transportId: string; envelopeId: string; calls: TelemetryCall[] }
 
 const noop = async () => async () => undefined;
 
 describe('submission outcomes per error class (HTTP status and SQS disposition)', () => {
   test('the table matches the contract on both surfaces', async () => {
     const table: Record<string, { http: Observed; sqs: Observed }> = {};
+    const logs: Record<string, SqsLog> = {};
     const record = async (name: string, arrange: Parameters<typeof probe>[0], opts?: ProbeOptions) => {
-      table[name] = await probe(arrange, opts);
+      const { log, ...both } = await probe(arrange, opts);
+      table[name] = both;
+      logs[name] = log;
     };
 
     await record('processed', noop);
@@ -230,6 +258,16 @@ describe('submission outcomes per error class (HTTP status and SQS disposition)'
     const observed = JSON.parse(JSON.stringify(table));
     if (process.env.PROBE_PRINT) console.log(JSON.stringify(observed, null, 2));
     expect(observed).toEqual(EXPECTED);
+
+    // The SQS path logs a failure under the queue's message id (joins sqs.retry / sqs.dlq) and a success under
+    // the envelope id (joins the wager.processed line of base).
+    expect(logs.transient!.calls.some((c) => c.kind === 'failed')).toBe(true);
+    for (const [name, log] of Object.entries(logs)) {
+      for (const call of log.calls) {
+        const want = call.kind === 'failed' ? log.transportId : log.envelopeId;
+        expect({ name, kind: call.kind, messageId: call.messageId }).toEqual({ name, kind: call.kind, messageId: want });
+      }
+    }
   });
 });
 
