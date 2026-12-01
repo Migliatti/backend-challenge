@@ -23,11 +23,11 @@ let queueUrl: string;
 
 /**
  * Boots a real process of `env.ROLE` (default api) through the shared multi-process
- * helper, waiting for ready. SQS consumption is off unless a test turns it on.
+ * helper, waiting for ready. Only ROLE=consumer reads SQS, so api replicas leave the queue alone.
  */
 function spawnApp(env: Record<string, string> = {}) {
   const { ROLE = 'api', ...rest } = env;
-  return spawnRole(ROLE as Role, cfg, { SQS_CONSUMER_ENABLED: 'false', ...rest });
+  return spawnRole(ROLE as Role, cfg, rest);
 }
 
 beforeAll(async () => {
@@ -118,7 +118,7 @@ describe('recovery', () => {
     expect(await walletState(w.walletId)).toEqual({ balance: '9000', debits: 1 });
 
     // A restarted consumer role picks up the redelivery.
-    await spawnApp({ ROLE: 'consumer', SQS_CONSUMER_ENABLED: 'true' });
+    await spawnApp({ ROLE: 'consumer' });
     // Prove the redelivery was actually consumed (acked → gone from our own queue), not just never seen.
     await waitFor(async () => {
       const a = (await sqs.send(new GetQueueAttributesCommand({

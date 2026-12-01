@@ -12,14 +12,13 @@ export class WagerConsumerWorker implements OnApplicationBootstrap, OnApplicatio
   private loop?: Promise<void>;
   private stopped = false;
 
-  constructor(repo: WageringRepository, sqs: SQSClient, @Inject(APP_CONFIG) private readonly config: AppConfig) {
+  constructor(repo: WageringRepository, sqs: SQSClient, @Inject(APP_CONFIG) config: AppConfig) {
     this.consumer = new WagerTransactionConsumer(repo, sqs, {
       queueName: config.sqsQueueName, dlqName: config.sqsDlqName, maxAttempts: config.sqsMaxAttempts,
     });
   }
 
   onApplicationBootstrap(): void {
-    if (!this.config.sqsConsumerEnabled) return;
     this.loop = (async () => {
       while (!this.stopped) {
         await this.consumer.pollOnce().catch(() => new Promise((r) => setTimeout(r, 1000)));

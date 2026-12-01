@@ -22,6 +22,12 @@ describe('loadConfig validation', () => {
     for (const role of ROLES) expect(loadConfig({ ROLE: role }).role).toBe(role);
   });
 
+  test('the role alone decides what runs: no separate consumer switch is read from the environment', () => {
+    const config = loadConfig({ ROLE: 'consumer', SQS_CONSUMER_ENABLED: 'false' });
+    expect(config.role).toBe('consumer');
+    expect(config).not.toHaveProperty('sqsConsumerEnabled');
+  });
+
   test('rejects an unknown role and names the variable', () => {
     expect(() => loadConfig({ ROLE: 'worker' })).toThrow(ConfigError);
     expect(() => loadConfig({ ROLE: 'worker' })).toThrow(/ROLE/);

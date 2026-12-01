@@ -16,7 +16,7 @@ import { ensureInfra } from './infra';
  * (e.g. `createTestWallet`) and filter every assertion by those IDs.
  */
 export function testConfig(): AppConfig {
-  return { ...loadConfig(), readyTimeoutMs: 1500, sqsConsumerEnabled: false };
+  return { ...loadConfig(), readyTimeoutMs: 1500 };
 }
 
 // Fail fast with a clear hint when containers are not running.

@@ -18,7 +18,6 @@ export interface AppConfig {
   outboxPollMs: number;
   sqsDlqName: string;
   sqsMaxAttempts: number;
-  sqsConsumerEnabled: boolean;
   /** PENDING_REFERENCE reprocessing poll interval (0 disables). */
   pendingReferencePollMs: number;
 }
@@ -100,7 +99,6 @@ export function loadConfig(env: Env = process.env): AppConfig {
     outboxPollMs: integer('OUTBOX_POLL_MS', 1000, 0),
     sqsDlqName: fifoName('SQS_DLQ_NAME', 'wager-transactions-dlq.fifo'),
     sqsMaxAttempts: integer('SQS_MAX_ATTEMPTS', 5, 1),
-    sqsConsumerEnabled: (env.SQS_CONSUMER_ENABLED ?? 'true') !== 'false',
     pendingReferencePollMs: integer('PENDING_REFERENCE_POLL_MS', 1000, 0),
   };
 
