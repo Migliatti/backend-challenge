@@ -5,7 +5,6 @@ import { MikroORM } from '@mikro-orm/postgresql';
 import { SQSClient } from '@aws-sdk/client-sqs';
 import { ormConfig } from '../../src/infrastructure/database/mikro-orm.config';
 import { OutboxPublisher, SqsEventSink } from '../../src/infrastructure/outbox/outbox.publisher';
-import { ormConfig } from '../../src/infrastructure/database/mikro-orm.config';
 import { createTestWallet, startApp, testConfig, type RunningApp, assertLedgerInvariant } from '../harness';
 
 /**

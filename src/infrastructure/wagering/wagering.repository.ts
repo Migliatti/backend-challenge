@@ -7,12 +7,12 @@ import { WagerTransaction, WagerTransactionStatus } from '../../domain/wallet/wa
 import { applyTransaction } from '../../domain/wagering/apply-transaction';
 import { FailureCode, WageringError } from '../../domain/wagering/failure-code';
 import { WagerTransactionRejected, eventsForTransaction } from '../../domain/events/integration-event';
+import { fromCents, toCents } from '../database/money-mapper';
 import { enqueueOutbox } from '../outbox/outbox.publisher';
 import { schedulePendingReference } from './pending-reference.repository';
 import { classifyInfraError } from './infra-error';
 import {
-  exec, fromCents, loadReference, lockWallet, persistOutcome, setLockTimeout, toCents, type Run,
-  type WagerTransactionRow,
+  exec, loadReference, lockWallet, persistOutcome, setLockTimeout, type Run, type WagerTransactionRow,
 } from './wager-persistence';
 
 /** Default wait for the wallet row lock (ticket #24); overridden by WAGER_LOCK_TIMEOUT_MS. */
