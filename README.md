@@ -21,6 +21,12 @@ curl http://$API/health/live
 curl http://$API/health/ready   # 200 só com PostgreSQL e SQS alcançáveis, senão 503
 ```
 
+`GET /health/ready` responde o estado e a latência de cada dependência, por exemplo:
+
+```json
+{ "status": "ok", "checks": { "postgres": { "state": "up", "latencyMs": 4 }, "sqs": { "state": "up", "latencyMs": 12 } } }
+```
+
 O `docker-compose.yml` sobe estes serviços:
 
 | Serviço | Função |
