@@ -78,6 +78,8 @@ REFUND/ROLLBACK cuja referência ainda não chegou fica `PENDING_REFERENCE` (202
 
 Eventos de integração entram em `outbox_messages` na mesma transação da mudança financeira. O publisher reivindica lotes com `FOR UPDATE SKIP LOCKED` e um **lease** (avança `next_attempt_at` em 30s); se a instância morrer entre claim e publish, o lease expira e outra retoma. Entrega é at-least-once (consumidores devem deduplicar pelo id do evento); falhas fazem backoff via `attempts`/`next_attempt_at`.
 
+Cada estado terminal deixa um evento com a transação como agregado: `PROCESSED` → `WagerTransactionProcessed` (mais `WalletBalanceChanged` quando o lançamento move saldo), `REJECTED` → `WagerTransactionRejected`. **`FAILED` não publica evento**, por decisão: a transação de processamento foi desfeita, então não há efeito financeiro que um consumidor precise acompanhar; o provedor já recebeu o 500 de forma síncrona e pode repetir com a mesma chave; e a contagem de falhas aparece em `wager_transactions_total{status="FAILED"}`. Se um consumidor passar a precisar acompanhar falhas, o lugar de emitir o evento é `recordFailed`, na mesma transação que grava o `FAILED`.
+
 ## Consumidor SQS, inbox e DLQ
 
 - Fila FIFO; cada mensagem passa por `parseEnvelope` + `parseTransaction` + `submitTransaction` (mesmas validações de domínio do HTTP).

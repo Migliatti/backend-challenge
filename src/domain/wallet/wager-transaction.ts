@@ -162,9 +162,12 @@ export class WagerTransaction {
   }
 }
 
-const TERMINAL = new Set([
+/** Statuses a transaction never leaves. */
+export const TERMINAL_STATUSES: readonly WagerTransactionStatus[] = [
   WagerTransactionStatus.Processed, WagerTransactionStatus.Rejected, WagerTransactionStatus.Failed,
-]);
+];
+
+const TERMINAL: ReadonlySet<string> = new Set(TERMINAL_STATUSES);
 
 export class InvalidTransactionStateError extends Error {
   constructor(from: string, to: string) {

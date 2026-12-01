@@ -1,14 +1,7 @@
-import { WagerTransactionStatus } from '../../src/domain/wallet/wager-transaction';
+import { TERMINAL_STATUSES as DOMAIN_TERMINAL, WagerTransactionStatus } from '../../src/domain/wallet/wager-transaction';
 
-/**
- * The single list of statuses the load test reads, built from the domain enum. The domain keeps
- * its own terminal set private (wager-transaction.ts, `TERMINAL`); keep the two in step.
- */
-export const TERMINAL_STATUSES: readonly string[] = [
-  WagerTransactionStatus.Processed,
-  WagerTransactionStatus.Rejected,
-  WagerTransactionStatus.Failed,
-];
+/** The statuses a transaction never leaves: the domain owns the list; widened to compare raw API/SQL strings. */
+export const TERMINAL_STATUSES: readonly string[] = DOMAIN_TERMINAL;
 
 /** Statuses a transaction can still leave: the drain must leave none behind. */
 export const OPEN_STATUSES: readonly string[] = [
