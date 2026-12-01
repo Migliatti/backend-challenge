@@ -50,6 +50,16 @@ describe('loadConfig validation', () => {
     expect(() => loadConfig({ DATABASE_URL: 'not a url' })).toThrow(/DATABASE_URL/);
   });
 
+  test('a rejected DATABASE_URL is named but its credentials are never echoed', () => {
+    const error = (() => { try { loadConfig({ DATABASE_URL: 'mysql://app:s3cret@db/wagering' }); } catch (e) { return e as ConfigError; } })();
+    expect(error?.message).toContain('DATABASE_URL');
+    expect(error?.message).not.toContain('s3cret');
+  });
+
+  test('a rejected SQS_ENDPOINT names the variable and shows the value', () => {
+    expect(() => loadConfig({ SQS_ENDPOINT: 'localstack:4566' })).toThrow('SQS_ENDPOINT must be an http:// or https:// URL (got "localstack:4566")');
+  });
+
   test('accepts postgres:// and postgresql:// URLs', () => {
     expect(loadConfig({ DATABASE_URL: 'postgresql://u:p@db:5432/x' }).databaseUrl).toBe('postgresql://u:p@db:5432/x');
   });

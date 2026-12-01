@@ -34,6 +34,10 @@ type Env = Record<string, string | undefined>;
 
 const FIFO_QUEUE_NAME = /^[A-Za-z0-9_-]{1,75}\.fifo$/;
 const INTEGER = /^\d+$/;
+const HTTP_SCHEMES = ['http:', 'https:'];
+const POSTGRES_SCHEMES = ['postgres:', 'postgresql:'];
+
+const isRole = (value: string): value is Role => (ROLES as readonly string[]).includes(value);
 
 export function loadConfig(env: Env = process.env): AppConfig {
   const problems: string[] = [];
@@ -51,26 +55,19 @@ export function loadConfig(env: Env = process.env): AppConfig {
 
   const text = (name: string, fallback: string): string => env[name] ?? fallback;
 
-  const httpUrl = (name: string, fallback: string): string => {
+  /**
+   * A URL variable whose scheme must be one of `schemes`; otherwise the fallback is used and the
+   * problem recorded. `secret` URLs (they may carry credentials) are never echoed in the message.
+   */
+  const url = (name: string, fallback: string, schemes: string[], expected: string, secret = false): string => {
     const raw = text(name, fallback);
     try {
-      if (['http:', 'https:'].includes(new URL(raw).protocol)) return raw;
+      if (schemes.includes(new URL(raw).protocol)) return raw;
     } catch {
       // reported below
     }
-    problems.push(`${name} must be an http:// or https:// URL (got "${raw}")`);
-    return fallback;
-  };
-
-  const databaseUrl = (): string => {
-    const fallback = `postgres://app:app@localhost:${env.POSTGRES_PORT ?? 5432}/wagering`;
-    const raw = text('DATABASE_URL', fallback);
-    try {
-      if (['postgres:', 'postgresql:'].includes(new URL(raw).protocol)) return raw;
-    } catch {
-      // reported below
-    }
-    problems.push('DATABASE_URL must be a postgres:// or postgresql:// URL');
+    const shown = secret ? '<redacted>' : `"${raw}"`;
+    problems.push(`${name} must be ${expected} (got ${shown})`);
     return fallback;
   };
 
@@ -81,18 +78,19 @@ export function loadConfig(env: Env = process.env): AppConfig {
     return fallback;
   };
 
-  const role = text('ROLE', 'api');
-  if (!(ROLES as readonly string[]).includes(role)) {
-    problems.push(`ROLE must be one of ${ROLES.join(', ')} (got "${role}")`);
-  }
+  const rawRole = text('ROLE', 'api');
+  if (!isRole(rawRole)) problems.push(`ROLE must be one of ${ROLES.join(', ')} (got "${rawRole}")`);
 
   const config: AppConfig = {
-    role: (ROLES as readonly string[]).includes(role) ? (role as Role) : 'api',
+    role: isRole(rawRole) ? rawRole : 'api',
     port: integer('PORT', 3000, 1, 65535),
     opsPort: integer('OPS_PORT', 3001, 1, 65535),
-    databaseUrl: databaseUrl(),
+    databaseUrl: url(
+      'DATABASE_URL', `postgres://app:app@localhost:${env.POSTGRES_PORT ?? 5432}/wagering`,
+      POSTGRES_SCHEMES, 'a postgres:// or postgresql:// URL', true,
+    ),
     awsRegion: text('AWS_REGION', 'us-east-1'),
-    sqsEndpoint: httpUrl('SQS_ENDPOINT', `http://localhost:${env.LOCALSTACK_PORT ?? 4566}`),
+    sqsEndpoint: url('SQS_ENDPOINT', `http://localhost:${env.LOCALSTACK_PORT ?? 4566}`, HTTP_SCHEMES, 'an http:// or https:// URL'),
     sqsQueueName: fifoName('SQS_QUEUE_NAME', 'wager-transactions.fifo'),
     readyTimeoutMs: integer('READY_TIMEOUT_MS', 3000, 0),
     sqsEventsQueueName: fifoName('SQS_EVENTS_QUEUE_NAME', 'wallet-events.fifo'),
