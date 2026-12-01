@@ -87,7 +87,19 @@ test('worker roles expose health on OPS_PORT inside the container, and the probe
   for (const role of WORKER_ROLES) {
     const service = model.services[role]!;
     expect(service.environment!.OPS_PORT).toBeDefined();
-    expect(JSON.stringify(service.healthcheck)).toContain('/health/live');
+    expect(JSON.stringify(service.healthcheck)).toContain('/health/ready');
+  }
+});
+
+// Review item 3: the probe gates on readiness (PostgreSQL and SQS reachable), not mere liveness.
+// Each readiness dependency check may take up to READY_TIMEOUT_MS (default 3000ms), so the probe's own
+// timeout must cover that budget, or a slow dependency would mark a healthy worker unhealthy.
+test('worker health probes use readiness with a timeout that covers the readiness check budget', () => {
+  for (const role of WORKER_ROLES) {
+    const healthcheck = model.services[role]!.healthcheck as { timeout: string; start_period: string };
+    expect(healthcheck.timeout).toMatch(/^\d+s$/);
+    expect(Number(healthcheck.timeout.slice(0, -1))).toBeGreaterThan(3);
+    expect(healthcheck.start_period).toMatch(/^\d+s$/);
   }
 });
 

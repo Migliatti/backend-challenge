@@ -84,11 +84,13 @@ services:
       ROLE: consumer
       OPS_PORT: 3001
     healthcheck:
-      test: ["CMD", "bun", "-e", "fetch('http://127.0.0.1:' + process.env.OPS_PORT + '/health/live').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+      # Readiness, not liveness: a worker is healthy only while PostgreSQL and SQS answer.
+      # timeout covers the readiness budget (READY_TIMEOUT_MS, 3s by default) plus overhead.
+      test: ["CMD", "bun", "-e", "fetch('http://127.0.0.1:' + process.env.OPS_PORT + '/health/ready').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
       interval: 5s
-      timeout: 3s
+      timeout: 5s
       retries: 5
-      start_period: 5s
+      start_period: 10s
     depends_on:
       <<: *app-deps
 
@@ -99,11 +101,13 @@ services:
       ROLE: outbox
       OPS_PORT: 3001
     healthcheck:
-      test: ["CMD", "bun", "-e", "fetch('http://127.0.0.1:' + process.env.OPS_PORT + '/health/live').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+      # Readiness, not liveness: a worker is healthy only while PostgreSQL and SQS answer.
+      # timeout covers the readiness budget (READY_TIMEOUT_MS, 3s by default) plus overhead.
+      test: ["CMD", "bun", "-e", "fetch('http://127.0.0.1:' + process.env.OPS_PORT + '/health/ready').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
       interval: 5s
-      timeout: 3s
+      timeout: 5s
       retries: 5
-      start_period: 5s
+      start_period: 10s
     depends_on:
       <<: *app-deps
 
@@ -114,10 +118,12 @@ services:
       ROLE: pending-worker
       OPS_PORT: 3001
     healthcheck:
-      test: ["CMD", "bun", "-e", "fetch('http://127.0.0.1:' + process.env.OPS_PORT + '/health/live').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+      # Readiness, not liveness: a worker is healthy only while PostgreSQL and SQS answer.
+      # timeout covers the readiness budget (READY_TIMEOUT_MS, 3s by default) plus overhead.
+      test: ["CMD", "bun", "-e", "fetch('http://127.0.0.1:' + process.env.OPS_PORT + '/health/ready').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
       interval: 5s
-      timeout: 3s
+      timeout: 5s
       retries: 5
-      start_period: 5s
+      start_period: 10s
     depends_on:
       <<: *app-deps
