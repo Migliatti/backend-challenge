@@ -133,6 +133,19 @@ describe('createOperations', () => {
     }
   });
 
+  test('flush releases the BETs still held back, so no early reversal is left without its reference', () => {
+    const gen = createOperations('mixed', 'seed-a', wallets('mixed', 20), NOW);
+    // Stop right after an early reversal: its BET is still held back at this point.
+    let last = gen();
+    while (!(last.channel === 'http' && last.variant === 'early')) last = gen();
+    expect(last.channel === 'http' && last.label).toBe('REFUND early');
+    const referenced = last.channel === 'http' ? last.body.referenceExternalTransactionId : undefined;
+    const flushed = gen.flush();
+    expect(flushed.every((o) => o.channel === 'http' && o.label === 'BET')).toBe(true);
+    expect(flushed.map((o) => (o.channel === 'http' ? o.body.externalTransactionId : ''))).toContain(referenced!);
+    expect(gen.flush()).toEqual([]);
+  });
+
   test('external transaction ids are unique across new operations', () => {
     const ops = take(createOperations('mixed', 'seed-a', wallets('mixed', 20), NOW), 4000).filter((o): o is Extract<Operation, { channel: 'http' }> => o.channel === 'http' && o.variant === 'new');
     const ids = ops.map((o) => o.body.externalTransactionId);

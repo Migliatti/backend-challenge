@@ -59,17 +59,22 @@ export interface TransactionBody {
  */
 export type Variant = 'new' | 'replay' | 'conflict' | 'early';
 
-export type Operation =
-  | { channel: 'http'; label: string; variant: Variant; idempotencyKey: string; body: TransactionBody }
-  | {
-    channel: 'sqs';
-    label: string;
-    messageId: string;
-    externalTransactionId: string;
-    providerId: string;
-    /** Serialized README section 10 envelope. */
-    body: string;
-  };
+export type HttpOperation = { channel: 'http'; label: string; variant: Variant; idempotencyKey: string; body: TransactionBody };
+export type SqsOperation = {
+  channel: 'sqs';
+  label: string;
+  messageId: string;
+  externalTransactionId: string;
+  providerId: string;
+  /** Used as the FIFO message group, so each wallet's messages stay ordered. */
+  walletId: string;
+  /** Serialized README section 10 envelope. */
+  body: string;
+};
+export type Operation = HttpOperation | SqsOperation;
+
+/** The next operation, plus any operations still held back (early reversals whose BET is not sent yet). */
+export type OperationSource = (() => Operation) & { flush(): Operation[] };
 
 interface Sent {
   body: TransactionBody;
@@ -91,7 +96,7 @@ export function createOperations(
   seed: string,
   wallets: readonly LoadWallet[],
   now: () => Date = () => new Date(),
-): () => Operation {
+): OperationSource {
   if (wallets.length === 0) throw new Error('createOperations needs at least one wallet');
   const rng = rngFrom(seed, `operations:${scenario}`);
   const prefix = `${seedTag(seed)}-${scenario}`;
@@ -146,25 +151,29 @@ export function createOperations(
       messageId,
       externalTransactionId: body.externalTransactionId,
       providerId: body.providerId,
+      walletId: body.walletId,
       body: JSON.stringify({ messageId, type: 'WagerTransactionRequested', occurredAt: now().toISOString(), data }),
     };
   };
 
   const cents = (kind: string) => (kind === 'BET' ? between(100, 2500) : kind === 'WIN' ? between(100, 6000) : between(0, 2500));
 
+  const withFlush = (next: () => Operation, flush: () => Operation[] = () => []): OperationSource =>
+    Object.assign(next, { flush });
+
   if (scenario === 'distributed' || scenario === 'hot') {
-    return () => {
+    return withFlush(() => {
       const kind = rng() < 0.6 ? 'BET' : 'WIN';
       return httpOp(kind, 'new', newBody(kind, anyWallet(), cents(kind)));
-    };
+    });
   }
 
   if (scenario === 'sqs') {
-    return () => {
+    return withFlush(() => {
       const r = rng();
       const kind = r < 0.5 ? 'BET' : r < 0.85 ? 'WIN' : 'LOSS';
       return sqsOp(kind, newBody(kind, anyWallet(), cents(kind)));
-    };
+    });
   }
 
   // mixed: every path of the wagering API, in one stream.
@@ -180,63 +189,70 @@ export function createOperations(
     if (body.kind === 'BET') push(bets, { body, cents: c });
   };
 
-  return () => {
-    step++;
-    const due = deferred[0];
-    if (due && due.dueAt <= step) {
-      deferred.shift();
-      remember(due.body, due.cents);
-      return httpOp('BET', 'new', due.body);
-    }
-
-    const r = rng();
-    if (r < 0.03 && replayable.length > 0) {
-      const s = pick(rng, replayable);
-      return httpOp(s.kind, 'replay', s.body);
-    }
-    if (r < 0.05 && replayable.length > 0) {
-      const s = pick(rng, replayable);
-      const changed: TransactionBody = { ...s.body, money: { amount: formatCents(s.cents + 1), currency: CURRENCY } };
-      return httpOp(s.kind, 'conflict', changed);
-    }
-    if (r < 0.11 && bets.length > 0) {
-      const ref = pick(rng, bets);
-      const refund = reversalOf('REFUND', ref.body, ref.cents);
-      push(replayable, { body: refund, cents: ref.cents, kind: 'REFUND' });
-      return httpOp('REFUND', 'new', refund);
-    }
-    if (r < 0.13 && reversibles.length > 0) {
-      const ref = pick(rng, reversibles);
-      const rollback = reversalOf('ROLLBACK', ref.body, ref.cents);
-      push(replayable, { body: rollback, cents: ref.cents, kind: 'ROLLBACK' });
-      return httpOp('ROLLBACK', 'new', rollback);
-    }
-    if (r < 0.15) {
-      // Reversal first, its BET a few operations later: the API parks the reversal as PENDING_REFERENCE.
-      const betCents = between(100, 2500);
-      const bet = newBody('BET', anyWallet(), betCents);
-      deferred.push({ dueAt: step + EARLY_DELAY + deferred.length, body: bet, cents: betCents });
-      return httpOp('REFUND', 'early', reversalOf('REFUND', bet, betCents));
-    }
-
-    const x = rng();
-    if (x < 0.55) {
-      const useLow = lowFunds.length > 0 && rng() < 0.15;
-      const w = useLow ? pick(rng, lowFunds) : anyWallet();
-      const c = useLow ? 2500 : between(100, 2500);
-      const body = newBody('BET', w, c);
-      remember(body, c);
-      return httpOp('BET', 'new', body);
-    }
-    if (x < 0.85) {
-      const c = between(100, 6000);
-      const body = newBody('WIN', anyWallet(), c);
-      remember(body, c);
-      return httpOp('WIN', 'new', body);
-    }
-    const c = between(0, 2500);
-    const body = newBody('LOSS', anyWallet(), c);
-    push(replayable, { body, cents: c, kind: 'LOSS' });
-    return httpOp('LOSS', 'new', body);
+  const releaseDeferred = (d: { body: TransactionBody; cents: number }): Operation => {
+    remember(d.body, d.cents);
+    return httpOp('BET', 'new', d.body);
   };
+
+  return withFlush(
+    () => {
+      step++;
+      const due = deferred[0];
+      if (due && due.dueAt <= step) {
+        deferred.shift();
+        return releaseDeferred(due);
+      }
+
+      const r = rng();
+      if (r < 0.03 && replayable.length > 0) {
+        const s = pick(rng, replayable);
+        return httpOp(s.kind, 'replay', s.body);
+      }
+      if (r < 0.05 && replayable.length > 0) {
+        const s = pick(rng, replayable);
+        const changed: TransactionBody = { ...s.body, money: { amount: formatCents(s.cents + 1), currency: CURRENCY } };
+        return httpOp(s.kind, 'conflict', changed);
+      }
+      if (r < 0.11 && bets.length > 0) {
+        const ref = pick(rng, bets);
+        const refund = reversalOf('REFUND', ref.body, ref.cents);
+        push(replayable, { body: refund, cents: ref.cents, kind: 'REFUND' });
+        return httpOp('REFUND', 'new', refund);
+      }
+      if (r < 0.13 && reversibles.length > 0) {
+        const ref = pick(rng, reversibles);
+        const rollback = reversalOf('ROLLBACK', ref.body, ref.cents);
+        push(replayable, { body: rollback, cents: ref.cents, kind: 'ROLLBACK' });
+        return httpOp('ROLLBACK', 'new', rollback);
+      }
+      if (r < 0.15) {
+        // Reversal first, its BET a few operations later: the API parks the reversal as PENDING_REFERENCE.
+        const betCents = between(100, 2500);
+        const bet = newBody('BET', anyWallet(), betCents);
+        deferred.push({ dueAt: step + EARLY_DELAY + deferred.length, body: bet, cents: betCents });
+        return httpOp('REFUND', 'early', reversalOf('REFUND', bet, betCents));
+      }
+
+      const x = rng();
+      if (x < 0.55) {
+        const useLow = lowFunds.length > 0 && rng() < 0.15;
+        const w = useLow ? pick(rng, lowFunds) : anyWallet();
+        const c = useLow ? 2500 : between(100, 2500);
+        const body = newBody('BET', w, c);
+        remember(body, c);
+        return httpOp('BET', 'new', body);
+      }
+      if (x < 0.85) {
+        const c = between(100, 6000);
+        const body = newBody('WIN', anyWallet(), c);
+        remember(body, c);
+        return httpOp('WIN', 'new', body);
+      }
+      const c = between(0, 2500);
+      const body = newBody('LOSS', anyWallet(), c);
+      push(replayable, { body, cents: c, kind: 'LOSS' });
+      return httpOp('LOSS', 'new', body);
+    },
+    () => deferred.splice(0).map(releaseDeferred),
+  );
 }
