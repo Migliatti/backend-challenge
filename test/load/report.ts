@@ -99,7 +99,7 @@ function scenarioSection(s: ScenarioReport): string[] {
     `- latência média de processamento no servidor: ${s.server.meanServerLatencyMs === null ? DASH : `${num(s.server.meanServerLatencyMs)} ms`}`,
     '',
     `Outbox: lag máximo ${s.outbox.maxLagMs} ms, pendentes máximos ${s.outbox.maxPending}, pendentes ao fim ${s.outbox.endPending}, ` +
-      `tempo para drenar ${s.outbox.drainMs === null ? 'excedeu o prazo' : `${s.outbox.drainMs} ms`}.`,
+      `tempo para drenar ${s.outbox.drainMs === null ? 'excedeu o prazo' : `${Math.round(s.outbox.drainMs)} ms`}.`,
     '',
     `Postgres (amostrado a cada 1s): conexões ativas máximas ${s.postgres.maxActive}, esperas por lock máximas ${s.postgres.maxLockWaiters}.`,
     '',

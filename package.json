@@ -10,9 +10,10 @@
     "migration:create": "bun run src/infrastructure/database/cli.ts create",
     "migration:up": "bun run src/infrastructure/database/cli.ts up",
     "migration:down": "bun run src/infrastructure/database/cli.ts down",
-    "test:unit": "bun test ./src",
+    "test:unit": "bun test ./src ./test/load",
     "test:int": "bash scripts/test-int.sh ./test/integration",
-    "test:concurrency": "bash scripts/test-int.sh ./test/concurrency"
+    "test:concurrency": "bash scripts/test-int.sh ./test/concurrency",
+    "test:load": "bash scripts/test-load.sh"
   },
   "dependencies": {
     "@aws-sdk/client-sns": "^3.700.0",
